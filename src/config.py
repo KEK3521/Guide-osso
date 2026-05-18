@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+MODEL_YEAR = 2025
+REGION_LEVEL = "buurt"
+
+# Target buurt for analysis. Format: "BU03630000".
+SELECTED_AREA_CODE: str | None = None
+
+RAW_DATA_DIR       = PROJECT_ROOT / "data" / "raw"
+PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"
+OUTPUT_TABLES_DIR  = PROJECT_ROOT / "outputs" / "tables"
+OUTPUT_FIGURES_DIR = PROJECT_ROOT / "outputs" / "figures"
+
+# ---------------------------------------------------------------------------
+# CBS buurten
+# ---------------------------------------------------------------------------
+
+# Local CBS buurten GeoPackage (Wijk- en buurtkaart 2025).
+# Download from: https://www.cbs.nl/nl-nl/dossier/nederland-regionaal/
+#                geografische-data/wijk-en-buurtkaart
+# Place the file at the path below before running the notebooks.
+CBS_BUURTEN_GPKG = RAW_DATA_DIR / "wijkenbuurten_2025.gpkg"
+
+# ---------------------------------------------------------------------------
+# ThermoGIS HT-ATES
+# ---------------------------------------------------------------------------
+
+THERMOGIS_RAW_DIR = RAW_DATA_DIR / "ThermoGIS_grids_2_5_1"
+
+# Pre-computed HT-ATES grids (Brussels Sand Mb, Paleogene).
+THERMOGIS_ATES_DIR = (
+    THERMOGIS_RAW_DIR / "2_Paleogene" / "Brussels Sand Mb (NLDOBR)" / "ATES"
+)
+
+# Output GeoPackage for processed results.
+THERMOGIS_PROCESSED_GPKG = PROCESSED_DATA_DIR / "thermogis_results.gpkg"
