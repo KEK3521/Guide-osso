@@ -7,13 +7,19 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_YEAR = 2025
 REGION_LEVEL = "buurt"
 
-# Target buurt for analysis. Format: "BU03630000".
-SELECTED_AREA_CODE: str | None = None
+# Target buurt for analysis. Format: "BUE9631000".
+SELECTED_AREA_CODE: str | None = "BU19631000"
 
 RAW_DATA_DIR       = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"
 OUTPUT_TABLES_DIR  = PROJECT_ROOT / "outputs" / "tables"
 OUTPUT_FIGURES_DIR = PROJECT_ROOT / "outputs" / "figures"
+
+KWB_MODEL_INPUTS_CSV = PROCESSED_DATA_DIR / "cbs_kwb_2025_model_inputs.csv"
+KWB_MODEL_INPUTS_GPKG = PROCESSED_DATA_DIR / "cbs_buurten_2025_model_inputs.gpkg"
+
+# Used only for maps around the selected district. EPSG:28992 uses metres.
+MAP_CONTEXT_BUFFER_METERS = 1_000
 
 # ---------------------------------------------------------------------------
 # CBS buurten
