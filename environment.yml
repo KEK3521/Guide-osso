@@ -9,3 +9,8 @@ dependencies:
   - openpyxl
   - fiona
   - pyogrio
+  - pydantic
+  - pip
+  - pip:
+      - "--extra-index-url https://ci.tno.nl/gitlab/api/v4/projects/18271/packages/pypi/simple"
+      - pythermogis
