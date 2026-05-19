@@ -40,3 +40,5 @@ outputs/tables/*
 
 # macOS
 .DS_Store
+data/raw/*.gpkg
+data/raw/*.csv
