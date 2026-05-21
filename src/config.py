@@ -8,13 +8,13 @@ MODEL_YEAR = 2025
 REGION_LEVEL = "buurt"
 
 # Target buurt for analysis. Format: "BU19631000".
-SELECTED_AREA_CODE: str | None = "BU19420508"
+SELECTED_AREA_CODE: str | None = "BU19631000"
 
 # HT-ATES variable to map in notebook 04.
 # Options: 'power', 'thermal_efficiency', 'energy_produced', 'energy_stored',
 #          'flow_rate', 'depth', 'temperature', 'thickness', 'permeability',
 #          'porosity'
-HTATES_PLOT_COLUMN: str = "energy_produced"
+HTATES_PLOT_COLUMN: str = "energy_stored"
 
 RAW_DATA_DIR       = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"
