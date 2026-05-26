@@ -147,6 +147,25 @@ def load_cbs_kwb_excel(excel_path: str | Path, sheet_name: str | int | None = No
     return df
 
 
+def load_cbs_kwb_csv(csv_path: str | Path, sep: str = ";", encoding: str = "latin-1") -> pd.DataFrame:
+    """
+    Load a local CBS KWB CSV file as strings.
+
+    This is useful when the project already has a cleaned year-specific KWB
+    export, such as ``KWB_cleaned_2024.csv``.
+    """
+    path = _as_path(csv_path)
+    if not path.exists():
+        raise FileNotFoundError(f"CSV file not found: {path}")
+
+    df = pd.read_csv(path, sep=sep, encoding=encoding, dtype="string", low_memory=False)
+
+    print(f"CSV file: {path}")
+    print(f"Loaded rows: {len(df):,}")
+    print(f"Loaded columns: {len(df.columns):,}")
+    return df
+
+
 def clean_column_names(df: pd.DataFrame) -> pd.DataFrame:
     """
     Clean column names while keeping CBS variable names recognizable.

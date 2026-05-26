@@ -10,9 +10,9 @@ __pycache__/
 # ---------------------------------------------------------------------------
 # Files to download manually:
 #
-# 1. CBS Wijk- en buurtkaart 2025 (wijkenbuurten_2025.gpkg)
+# 1. CBS Wijk- en buurtkaart 2024 (wijkenbuurten_2024_v2.gpkg)
 #    https://www.cbs.nl/nl-nl/dossier/nederland-regionaal/geografische-data/wijk-en-buurtkaart
-#    Place at: data/raw/wijkenbuurten_2025.gpkg
+#    Place at: data/raw/WijkBuurtkaart_2024_v2/wijkenbuurten_2024_v2.gpkg
 #
 # 2. ThermoGIS grids (ThermoGIS_grids_2_5_1/)
 #    https://thermogis.nl

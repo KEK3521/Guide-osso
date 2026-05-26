@@ -260,7 +260,7 @@ def load_cbs_geometry_local(path: str | Path, layer: str | None = None) -> gpd.G
     return gdf
 
 
-def load_cbs_geometry_api(year: int = 2025, layer: str = "buurten") -> gpd.GeoDataFrame:
+def load_cbs_geometry_api(year: int = 2024, layer: str = "buurten") -> gpd.GeoDataFrame:
     """
     Placeholder for future PDOK OGC API loading.
 

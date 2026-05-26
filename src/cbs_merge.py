@@ -14,7 +14,7 @@ def normalize_cbs_code(series: pd.Series) -> pd.Series:
 
     Handles common forms such as:
     - BU00340000
-    - 2025BU00340000
+    - 2024BU00340000
     - bu00340000
     """
     normalized = series.astype("string").str.strip().str.upper()
