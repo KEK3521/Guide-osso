@@ -12,7 +12,7 @@ SELECTED_AREA_CODE: str | None = "BU19631000"
 
 # Reference percentile used for baseline import/export grid limits.
 # Example: 95 means import/export exceedance is calculated above the P95 level.
-EXCEEDANCE_REFERENCE_PERCENTILE: float = 95
+EXCEEDANCE_REFERENCE_PERCENTILE: float = 99
 
 # HT-ATES variable to map in notebook 04.
 # Options: 'power', 'thermal_efficiency', 'energy_produced', 'energy_stored',
