@@ -31,5 +31,8 @@ outputs/figures/*
 outputs/tables/*
 !outputs/tables/.gitkeep
 
+# VS Code workspace settings (machine-specific)
+.vscode/
+
 # macOS
 .DS_Store
