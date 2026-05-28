@@ -1,0 +1,26 @@
+﻿category,assumption,symbol,value,unit,used_for,source_or_remark
+Technical configuration,Battery type,-,Lithium-ion,-,Defines the storage technology,CE Delft & Witteveen+Bos describe lithium-ion as standard commercial home battery technology
+Technical configuration,Energy capacity per household battery,E_hh,5,kWh,Maximum stored energy per household battery,Small home battery configuration in CE Delft & Witteveen+Bos
+Technical configuration,Energy capacity per household battery,E_hh,0.005,MWh,District-level energy capacity used in the model,Converted from 5 kWh
+Technical configuration,Power capacity per household battery,P_hh,2.5,kW,Maximum charge and discharge power per household battery,Small home battery configuration in CE Delft & Witteveen+Bos
+Technical configuration,Power capacity per household battery,P_hh,0.0025,MW,District-level power capacity used in the model,Converted from 2.5 kW
+Technical configuration,Storage duration,E/P,2,hours,Links the energy capacity to the power capacity,CE Delft & Witteveen+Bos capacity factor for the small home battery
+Dispatch assumption,Charging efficiency,eta_c,0.95,-,Accounts for charging losses,Model assumption; not specified in CE Delft & Witteveen+Bos configuration table
+Dispatch assumption,Discharging efficiency,eta_d,0.95,-,Accounts for discharging losses,Model assumption; not specified in CE Delft & Witteveen+Bos configuration table
+Dispatch assumption,Round-trip efficiency,eta_rt,0.90,-,Represents total battery losses over a full charge-discharge cycle,Model assumption; eta_c * eta_d = 0.95 * 0.95 ≈ 0.90
+Dispatch assumption,Minimum state of charge,SOC_min,0,%,Lower storage bound,Model assumption
+Dispatch assumption,Maximum state of charge,SOC_max,100,%,Upper storage bound,Model assumption
+Dispatch assumption,Initial state of charge,SOC_0,50,%,Starting condition of the battery before dispatch,Model assumption
+Dispatch assumption,Time step,Delta t,1,hour,Converts power flows into energy flows,Hourly model resolution
+Dispatch assumption,Rolling dispatch horizon,H,48,hours,Defines short-term dispatch window and prevents seasonal battery carryover,Model assumption; can be tested against 24 hours in sensitivity analysis
+Aggregation / sizing,Maximum number of batteries,N_hh,Number of households in the district,batteries,Upper bound for aggregated household participation,District-specific model input from CBS household count
+Aggregation / sizing,Total installed energy capacity,"E_HB,max",N_bat * 0.005,MWh,Total aggregated home battery energy capacity,Calculated in model
+Aggregation / sizing,Total installed power capacity,"P_HB,max",N_bat * 0.0025,MW,Total aggregated home battery charge/discharge power,Calculated in model
+Economic parameter,Battery investment cost,C_bat,4000,EUR/battery,Battery CAPEX before installation/supporting hardware,Small home battery cost in CE Delft & Witteveen+Bos
+Economic parameter,Installation and supporting hardware,C_inst,1000,EUR/battery,Additional upfront cost,Small home battery cost in CE Delft & Witteveen+Bos
+Economic parameter,Total upfront cost per battery,C_total,5000,EUR/battery,Total CAPEX to annualize,Calculated as 4000 + 1000
+Economic parameter,Investment cost per kWh,c_E,1000,EUR/kWh,Cost comparison or scalable CAPEX check,CE Delft & Witteveen+Bos Table 10
+Economic parameter,Annual operational cost,OPEX_ann,40,EUR/year/battery,Annual fixed OPEX per battery,Small home battery OPEX in CE Delft & Witteveen+Bos
+Economic parameter,Annual OPEX fraction of total upfront cost,alpha,0.008,fraction/year,Alternative OPEX calculation if percentage-based OPEX is needed,Calculated as 40 / 5000
+Economic parameter,Economic lifetime,n,15,years,Used for annualizing CAPEX,CE Delft & Witteveen+Bos assumption
+Economic parameter,WACC,r,,%,Project-wide CRF calculation,Leave blank here; use one project-wide WACC consistently across technologies

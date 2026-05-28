@@ -1,0 +1,28 @@
+﻿category,assumption,symbol,value,unit,used_for,source_or_remark
+Technical configuration,Battery type,-,Lithium-ion / front-of-meter battery,-,Defines the storage technology,Own model classification based on CE Delft & Witteveen+Bos community battery definition
+Technical configuration,Energy capacity per community battery unit,E_CB,800,kWh,Maximum stored energy per community battery unit,Small community battery configuration in CE Delft & Witteveen+Bos
+Technical configuration,Energy capacity per community battery unit,E_CB,0.8,MWh,District-level energy capacity used in the model,Converted from 800 kWh
+Technical configuration,Power capacity per community battery unit,P_CB,200,kW,Maximum charge and discharge power per community battery unit,Small community battery configuration in CE Delft & Witteveen+Bos
+Technical configuration,Power capacity per community battery unit,P_CB,0.2,MW,District-level power capacity used in the model,Converted from 200 kW
+Technical configuration,Storage duration,E/P,4,hours,Links the energy capacity to the power capacity,CE Delft & Witteveen+Bos capacity factor for the small community battery
+Dispatch assumption,Charging efficiency,eta_c,0.95,-,Accounts for charging losses,Model assumption; not specified in CE Delft & Witteveen+Bos configuration table
+Dispatch assumption,Discharging efficiency,eta_d,0.95,-,Accounts for discharging losses,Model assumption; not specified in CE Delft & Witteveen+Bos configuration table
+Dispatch assumption,Round-trip efficiency,eta_rt,0.90,-,Represents total battery losses over a full charge-discharge cycle,Model assumption; eta_c * eta_d = 0.95 * 0.95 ≈ 0.90
+Dispatch assumption,Minimum state of charge,SOC_min,0,%,Lower storage bound,Model assumption
+Dispatch assumption,Maximum state of charge,SOC_max,100,%,Upper storage bound,Model assumption
+Dispatch assumption,Initial state of charge,SOC_0,50,%,Starting condition of the battery before dispatch,Model assumption
+Dispatch assumption,Time step,Delta t,1,hour,Converts power flows into energy flows,Hourly model resolution
+Dispatch assumption,Rolling dispatch horizon,H,48,hours,Defines short-term dispatch window and prevents seasonal battery carryover,Model assumption; can be tested against 24 hours in sensitivity analysis
+Aggregation / sizing,Number of community battery units,N_CB,Iteratively determined,batteries,Determines total installed community battery capacity,Calculated by iterative sizing model
+Aggregation / sizing,Total installed energy capacity,"E_CB,max",N_CB * 0.8,MWh,Total community battery energy capacity,Calculated in model
+Aggregation / sizing,Total installed power capacity,"P_CB,max",N_CB * 0.2,MW,Total community battery charge/discharge power,Calculated in model
+Economic parameter,Battery investment cost,C_bat,350000,EUR/battery,Battery CAPEX,Small community battery cost in CE Delft & Witteveen+Bos
+Economic parameter,Installation and supporting hardware,C_inst,0,EUR/battery,Additional upfront cost if separately modelled,Not separately included in CE Delft & Witteveen+Bos main configuration table; set to 0 unless grid connection costs are added separately
+Economic parameter,Total upfront cost per battery,C_total,350000,EUR/battery,Total CAPEX to annualize,Uses battery investment cost only unless optional grid connection costs are included
+Economic parameter,Investment cost per kWh,c_E,430,EUR/kWh,Cost comparison or scalable CAPEX check,CE Delft & Witteveen+Bos Table 10
+Economic parameter,Annual operational cost,OPEX_ann,8600,EUR/year/battery,Annual fixed OPEX per community battery,Small community battery OPEX in CE Delft & Witteveen+Bos
+Economic parameter,Annual OPEX fraction of investment cost,alpha,0.025,fraction/year,Alternative OPEX calculation if percentage-based OPEX is needed,CE Delft & Witteveen+Bos report OPEX as 2.5% for the community battery
+Economic parameter,Economic lifetime,n,15,years,Used for annualizing CAPEX,CE Delft & Witteveen+Bos assumption
+Economic parameter,Optional one-time grid connection cost,C_grid_oneoff,15900,EUR/battery,Optional extra CAPEX if grid connection costs are included,CE Delft & Witteveen+Bos appendix assumption for small community battery; optional
+Economic parameter,Optional annual grid tariff,C_grid_ann,38275,EUR/year/battery,Optional annual grid cost if grid tariffs are included,CE Delft & Witteveen+Bos appendix assumption for small community battery; optional
+Economic parameter,WACC,r,,%,Project-wide CRF calculation,Leave blank here; use one project-wide WACC consistently across technologies

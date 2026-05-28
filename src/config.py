@@ -24,9 +24,12 @@ RAW_DATA_DIR       = PROJECT_ROOT / "data" / "raw"
 PROCESSED_DATA_DIR = PROJECT_ROOT / "data" / "processed"
 OUTPUT_TABLES_DIR  = PROJECT_ROOT / "outputs" / "tables"
 OUTPUT_FIGURES_DIR = PROJECT_ROOT / "outputs" / "figures"
+INPUTS_DIR         = PROJECT_ROOT / "inputs"
 
 KWB_MODEL_INPUTS_CSV = PROCESSED_DATA_DIR / "cbs_kwb_2024_model_inputs.csv"
 KWB_MODEL_INPUTS_GPKG = PROCESSED_DATA_DIR / "cbs_buurten_2024_model_inputs.gpkg"
+HOME_BATTERY_PARAMETERS_CSV = INPUTS_DIR / "home_battery_5kwh_parameters.csv"
+COMMUNITY_BATTERY_PARAMETERS_CSV = INPUTS_DIR / "community_battery_800kwh_parameters.csv"
 
 # Used only for maps around the selected district. EPSG:28992 uses metres.
 MAP_CONTEXT_BUFFER_METERS = 1_000

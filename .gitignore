@@ -19,6 +19,7 @@ __pycache__/
 #    Place at: data/raw/ThermoGIS_grids_2_5_1/
 data/raw/*
 data/processed/*
+data/Inputs/
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 
