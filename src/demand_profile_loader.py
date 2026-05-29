@@ -57,6 +57,38 @@ def load_group_kwb_table(
     return df
 
 
+def load_kwb_model_inputs(path: str | Path) -> pd.DataFrame:
+    """
+    Load the project's processed CBS KWB model-input table.
+
+    This is the preferred KWB source for model notebooks because it is created
+    by notebook 02 and uses the same cleaned 2024 CBS buurt data as the rest of
+    the project pipeline.
+    """
+    csv_path = Path(path).expanduser().resolve()
+    if not csv_path.exists():
+        raise FileNotFoundError(f"KWB model-input CSV not found: {csv_path}")
+
+    df = pd.read_csv(csv_path, low_memory=False)
+    df = _strip_text_columns(df)
+
+    numeric_columns = [
+        "a_woning",
+        "g_ele",
+        "p_1gezw",
+        "p_1gezw_tw",
+        "p_1gezw_hw",
+        "p_1gezw_2w",
+        "p_1gezw_hvw",
+        "p_mgezw",
+    ]
+    for col in numeric_columns:
+        if col in df.columns:
+            df[col] = _to_numeric(df[col])
+
+    return df
+
+
 def load_dwelling_energy_table(
     data_source: str | Path,
     relative_path: str = "datasets/ENERGY_dwelling_type_2024.csv",

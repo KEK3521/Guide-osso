@@ -31,6 +31,15 @@ KWB_MODEL_INPUTS_GPKG = PROCESSED_DATA_DIR / "cbs_buurten_2024_model_inputs.gpkg
 HOME_BATTERY_PARAMETERS_CSV = INPUTS_DIR / "home_battery_5kwh_parameters.csv"
 COMMUNITY_BATTERY_PARAMETERS_CSV = INPUTS_DIR / "community_battery_800kwh_parameters.csv"
 
+# Profile inputs used by notebook 05. KWB should come from the processed project
+# model-input file above; these raw CSVs provide the external archetype, load,
+# PV, and coordinate tables that are not part of the processed KWB table.
+DWELLING_ENERGY_BY_TYPE_CSV = RAW_DATA_DIR / "ENERGY_dwelling_type_2024.csv"
+NEDU_LOADPROFILES_CSV = RAW_DATA_DIR / "LOADPROFILES_2024.csv"
+PV_INSTALLED_2022_CSV = RAW_DATA_DIR / "PVinstalled_2022.csv"
+PV_MUNICIPAL_2024_CSV = RAW_DATA_DIR / "PVmunicipal_2024.csv"
+BUURT_COORDINATES_CSV = RAW_DATA_DIR / "buurt_coordinates.csv"
+
 # Used only for maps around the selected district. EPSG:28992 uses metres.
 MAP_CONTEXT_BUFFER_METERS = 1_000
 
