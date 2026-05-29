@@ -56,5 +56,42 @@ THERMOGIS_ATES_DIR = (
     THERMOGIS_RAW_DIR / "2_Paleogene" / "Brussels Sand Mb (NLDOBR)" / "ATES"
 )
 
+# Heat Pump grids (optional — notebook 07 falls back to ATES power if absent).
+THERMOGIS_HP_DIR = (
+    THERMOGIS_RAW_DIR / "2_Paleogene" / "Brussels Sand Mb (NLDOBR)" / "HP"
+)
+
 # Output GeoPackage for processed results.
 THERMOGIS_PROCESSED_GPKG = PROCESSED_DATA_DIR / "thermogis_results.gpkg"
+
+# ---------------------------------------------------------------------------
+# HT-ATES sizing parameters
+# ---------------------------------------------------------------------------
+
+CP_WATER: float   = 4_186.0   # J / (kg · °C)  specific heat of water
+RHO_WATER: float  = 1_000.0   # kg / m³         water density
+
+HTATES_T_INJ: float   = 80.0   # °C  hot-side injection temperature
+HTATES_T_RET: float   = 30.0   # °C  cold-side return temperature
+HTATES_DELTA_T: float = HTATES_T_INJ - HTATES_T_RET   # °C  temperature swing
+
+HTATES_COP_REF: float  = 3.0   # −   reference heat pump COP for demand scaling
+HTATES_BUFFER_M: float = 2_000  # m   spatial clip buffer around buurt boundary
+
+WINTER_MONTHS: list[int] = [10, 11, 12, 1, 2, 3]   # heating season
+
+# ---------------------------------------------------------------------------
+# Processed artefacts used by notebook 07
+# ---------------------------------------------------------------------------
+
+BASELINE_EXCEEDANCE_CSV = PROCESSED_DATA_DIR / "baseline_exceedance_profile.csv"
+
+# ---------------------------------------------------------------------------
+# HT-ATES CAPEX parameters  (notebook 08 — calibrate with actual quotes)
+# ---------------------------------------------------------------------------
+
+HTATES_CAPEX_DRILLING: float = 50_000   # €/(m³/h) — drilling + completion per unit flow rate
+HTATES_CAPEX_HP: float       = 800_000  # €/MW_th  — heat pump capital cost per MW thermal
+HTATES_CAPEX_INFRA: float    = 200_000  # €         — fixed infrastructure cost per doublet
+HTATES_OPEX_FRACTION: float  = 0.02     # −         — annual O&M as fraction of total CAPEX
+HTATES_LIFETIME_YR: int      = 30       # yr        — economic lifetime for annualisation
