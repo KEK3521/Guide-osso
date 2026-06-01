@@ -84,7 +84,8 @@ HTATES_T_INJ: float   = 80.0   # °C  hot-side injection temperature
 HTATES_T_RET: float   = 30.0   # °C  cold-side return temperature
 HTATES_DELTA_T: float = HTATES_T_INJ - HTATES_T_RET   # °C  temperature swing
 
-HTATES_COP_REF: float  = 3.0   # −   reference heat pump COP for demand scaling
+HTATES_COP_REF: float  = 3.0   # −   reference COP (displaced residential HP, discharge side)
+HTATES_COP_CH: float   = 2.75  # −   charging COP (HP injecting at 80 °C, charge side)
 HTATES_BUFFER_M: float = 2_000  # m   spatial clip buffer around buurt boundary
 
 WINTER_MONTHS: list[int] = [10, 11, 12, 1, 2, 3]   # heating season
