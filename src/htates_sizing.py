@@ -53,6 +53,69 @@ def compute_geological_power(
     return df["flow_rate"] * cp * rho * delta_t / (3600.0 * 1e6)
 
 
+def thermal_power_to_flow_capacity(
+    p_th_max_MW: float,
+    cp: float = CP_WATER,
+    rho: float = RHO_WATER,
+    delta_t: float = HTATES_DELTA_T,
+) -> float:
+    """
+    Convert installed peak thermal power to installed injection flow capacity.
+
+    This is a capacity variable in m3/h. It represents the maximum installed
+    injection flow rate that the HT-ATES system must be able to handle and is
+    therefore the correct input for CAPEX and fixed OPEX.
+
+    Vdot_max [m3/h] = P_th_max [MW] * 3600 * 1e6
+                      / (rho [kg/m3] * cp [J/(kg K)] * delta_T [K])
+    """
+    p_th_max_MW = float(p_th_max_MW)
+    if p_th_max_MW <= 0:
+        raise ValueError("Vdot_max_m3_per_h requires positive installed P_th_max_MW.")
+    if cp <= 0 or rho <= 0 or delta_t <= 0:
+        raise ValueError("cp, rho, and delta_t must be positive.")
+    return p_th_max_MW * 3600.0 * 1e6 / (rho * cp * delta_t)
+
+
+def charging_profile_to_annual_injected_volume(
+    q_ch_MWth: "pd.Series",
+    timestep_h: float = 1.0,
+    cp: float = CP_WATER,
+    rho: float = RHO_WATER,
+    delta_t: float = HTATES_DELTA_T,
+) -> float:
+    """
+    Convert an hourly thermal charging profile to annual injected water volume.
+
+    This is an operational yearly volume in m3/year, not an installed capacity
+    in m3/h. It is the correct input for variable electricity OPEX because that
+    cost is expressed per m3 injected.
+
+    V_inj_ann [m3/year] = sum(Q_ch [MWth] * timestep_h * 3600 * 1e6
+                              / (rho * cp * delta_T))
+    """
+    if timestep_h <= 0:
+        raise ValueError("timestep_h must be positive.")
+    if cp <= 0 or rho <= 0 or delta_t <= 0:
+        raise ValueError("cp, rho, and delta_t must be positive.")
+
+    q_ch = pd.Series(q_ch_MWth, dtype="float64")
+    if q_ch.isna().any():
+        raise ValueError("Q_ch_MWth contains missing values.")
+    if (q_ch < -1e-9).any():
+        raise ValueError("Q_ch_MWth must be non-negative.")
+
+    # Tiny negative optimizer noise is clipped to zero. If the whole charging
+    # profile is zero, the resulting annual injected volume is exactly zero.
+    q_ch = q_ch.clip(lower=0.0)
+    volume_m3_per_year = (
+        q_ch * timestep_h * 3600.0 * 1e6 / (rho * cp * delta_t)
+    ).sum()
+    if volume_m3_per_year < -1e-9:
+        raise ValueError("V_inj_ann_m3_per_year must be non-negative.")
+    return float(max(volume_m3_per_year, 0.0))
+
+
 # ---------------------------------------------------------------------------
 # 2. Demand-side capacity
 # ---------------------------------------------------------------------------

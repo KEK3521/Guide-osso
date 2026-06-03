@@ -105,3 +105,13 @@ HTATES_CAPEX_HP: float       = 800_000  # €/MW_th  — heat pump capital cost 
 HTATES_CAPEX_INFRA: float    = 200_000  # €         — fixed infrastructure cost per doublet
 HTATES_OPEX_FRACTION: float  = 0.02     # −         — annual O&M as fraction of total CAPEX
 HTATES_LIFETIME_YR: int      = 30       # yr        — economic lifetime for annualisation
+
+# Geerts et al. (2026) HT-ATES cost model. These values distinguish installed
+# injection flow capacity [m3/h] from annual injected volume [m3/year].
+HTATES_CAPEX_FACTOR_MEUR_PER_M3H: float = 0.010
+HTATES_FIXED_OPEX_FACTOR_KEUR_PER_M3H_YR: float = 0.77
+HTATES_ELECTRICITY_USE_KWH_PER_M3_INJECTED: float = 1.39
+HTATES_ELECTRICITY_PRICE_EUR_PER_MWH: float = 200.0
+
+# Weighted average cost of capital used in the report cost model.
+HTATES_DISCOUNT_RATE: float = 0.10
