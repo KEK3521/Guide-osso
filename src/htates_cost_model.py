@@ -1,86 +1,149 @@
 """
-HT-ATES cost model based on Geerts et al. (2026).
+ThermoGIS HT-ATES CAPEX and OPEX cost model.
 
-The cost source uses two different flow/volume concepts:
-
-* Vdot_max_m3_per_h is installed maximum injection flow capacity [m3/h].
-  It is used for CAPEX and fixed OPEX.
-* V_inj_ann_m3_per_year is annual injected water volume [m3/year].
-  It is used for variable electricity OPEX.
+The report cost model uses well depth and installed thermal capacity as the
+main HT-ATES cost drivers. It no longer uses the older flow-capacity cost
+factor as the active cost model.
 """
 from __future__ import annotations
 
 from src.config import (
-    HTATES_CAPEX_FACTOR_MEUR_PER_M3H,
-    HTATES_DISCOUNT_RATE,
-    HTATES_ELECTRICITY_PRICE_EUR_PER_MWH,
-    HTATES_ELECTRICITY_USE_KWH_PER_M3_INJECTED,
-    HTATES_FIXED_OPEX_FACTOR_KEUR_PER_M3H_YR,
+    ELECTRICITY_PRICE_EUR_PER_MWH,
+    HTATES_BASE_CAPEX_EUR,
+    HTATES_CONTINGENCY_FRACTION,
     HTATES_LIFETIME_YR,
+    HTATES_N_WELLS,
+    HTATES_OPEX_BASE_EUR_PER_YEAR,
+    HTATES_OPEX_EUR_PER_KW_PER_YEAR,
+    HTATES_VARIABLE_CAPEX_EUR_PER_KW,
+    PROJECT_WACC,
 )
 
 
-def capital_recovery_factor(discount_rate: float, lifetime_years: int) -> float:
-    """Return the capital recovery factor for annualising CAPEX."""
-    r = float(discount_rate)
-    n = int(lifetime_years)
+def capital_recovery_factor(r: float, n: int) -> float:
+    """Return the capital recovery factor for discount rate ``r`` and lifetime ``n``."""
+    r = float(r)
+    n = int(n)
+    if not 0 <= r <= 1:
+        raise ValueError("WACC/discount rate must be between 0 and 1.")
     if n <= 0:
-        raise ValueError("lifetime_years must be positive.")
-    if r < 0:
-        raise ValueError("discount_rate must be non-negative.")
+        raise ValueError("Lifetime must be positive.")
     if r == 0:
         return 1.0 / n
     return r * (1 + r) ** n / ((1 + r) ** n - 1)
 
 
-def calculate_htates_costs(
-    Vdot_max_m3_per_h: float,
-    V_inj_ann_m3_per_year: float,
-    capex_factor_MEUR_per_m3h: float = HTATES_CAPEX_FACTOR_MEUR_PER_M3H,
-    fixed_opex_factor_kEUR_per_m3h_per_year: float = HTATES_FIXED_OPEX_FACTOR_KEUR_PER_M3H_YR,
-    electricity_use_kWh_per_m3: float = HTATES_ELECTRICITY_USE_KWH_PER_M3_INJECTED,
-    electricity_price_EUR_per_MWh: float = HTATES_ELECTRICITY_PRICE_EUR_PER_MWH,
+def _validate_non_negative(name: str, value: float) -> float:
+    value = float(value)
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative.")
+    return value
+
+
+def calculate_htates_costs_thermogis(
+    well_depth_m: float,
+    installed_capacity_MW: float,
+    annual_pump_electricity_MWh: float = 0.0,
+    n_wells: int = HTATES_N_WELLS,
+    base_capex_eur: float = HTATES_BASE_CAPEX_EUR,
+    variable_capex_eur_per_kW: float = HTATES_VARIABLE_CAPEX_EUR_PER_KW,
+    contingency_fraction: float = HTATES_CONTINGENCY_FRACTION,
+    opex_base_eur_per_year: float = HTATES_OPEX_BASE_EUR_PER_YEAR,
+    opex_eur_per_kW_per_year: float = HTATES_OPEX_EUR_PER_KW_PER_YEAR,
+    electricity_price_eur_per_MWh: float = ELECTRICITY_PRICE_EUR_PER_MWH,
     lifetime_years: int = HTATES_LIFETIME_YR,
-    discount_rate: float = HTATES_DISCOUNT_RATE,
-) -> dict[str, float]:
+    wacc: float = PROJECT_WACC,
+) -> dict[str, float | int | str]:
     """
-    Calculate HT-ATES CAPEX, OPEX, and annualized total cost.
+    Calculate annualized HT-ATES costs with the ThermoGIS economic model.
 
-    CAPEX and fixed OPEX scale with installed flow capacity. Variable
-    electricity OPEX scales with annual injected volume.
+    Parameters
+    ----------
+    well_depth_m:
+        HT-ATES well depth [m].
+    installed_capacity_MW:
+        Installed HT-ATES thermal capacity from the sizing model [MW].
+    annual_pump_electricity_MWh:
+        Annual pump electricity consumption [MWh/year]. If the dispatch model
+        does not calculate this yet, pass zero and report that assumption in
+        the notebook/output table.
     """
-    Vdot_max_m3_per_h = float(Vdot_max_m3_per_h)
-    V_inj_ann_m3_per_year = float(V_inj_ann_m3_per_year)
-    if Vdot_max_m3_per_h <= 0:
-        raise ValueError("Vdot_max_m3_per_h must be positive.")
-    if V_inj_ann_m3_per_year < 0:
-        raise ValueError("V_inj_ann_m3_per_year must be non-negative.")
+    well_depth_m = float(well_depth_m)
+    installed_capacity_MW = _validate_non_negative(
+        "installed_capacity_MW", installed_capacity_MW
+    )
+    annual_pump_electricity_MWh = _validate_non_negative(
+        "annual_pump_electricity_MWh", annual_pump_electricity_MWh
+    )
+    base_capex_eur = _validate_non_negative("base_capex_eur", base_capex_eur)
+    variable_capex_eur_per_kW = _validate_non_negative(
+        "variable_capex_eur_per_kW", variable_capex_eur_per_kW
+    )
+    contingency_fraction = _validate_non_negative(
+        "contingency_fraction", contingency_fraction
+    )
+    opex_base_eur_per_year = _validate_non_negative(
+        "opex_base_eur_per_year", opex_base_eur_per_year
+    )
+    opex_eur_per_kW_per_year = _validate_non_negative(
+        "opex_eur_per_kW_per_year", opex_eur_per_kW_per_year
+    )
+    electricity_price_eur_per_MWh = _validate_non_negative(
+        "electricity_price_eur_per_MWh", electricity_price_eur_per_MWh
+    )
 
-    CAPEX_HT_EUR = 1e6 * capex_factor_MEUR_per_m3h * Vdot_max_m3_per_h
-    OPEX_fix_HT_EUR_per_year = (
-        1e3 * fixed_opex_factor_kEUR_per_m3h_per_year * Vdot_max_m3_per_h
+    if well_depth_m <= 0:
+        raise ValueError("well_depth_m must be positive.")
+    if int(n_wells) <= 0:
+        raise ValueError("n_wells must be positive.")
+
+    crf = capital_recovery_factor(wacc, lifetime_years)
+    installed_capacity_kW = 1000.0 * installed_capacity_MW
+
+    capex_well_per_well_eur = (
+        100_000.0 + 1000.0 * well_depth_m + 0.3 * well_depth_m**2
     )
-    OPEX_var_HT_EUR_per_year = (
-        V_inj_ann_m3_per_year
-        * electricity_use_kWh_per_m3
-        * electricity_price_EUR_per_MWh
-        / 1000.0
+    capex_wells_eur = int(n_wells) * capex_well_per_well_eur
+    capex_variable_eur = variable_capex_eur_per_kW * installed_capacity_kW
+    capex_raw_eur = capex_wells_eur + base_capex_eur + capex_variable_eur
+    capex_contingency_eur = capex_raw_eur * contingency_fraction
+    total_capex_eur = capex_raw_eur + capex_contingency_eur
+
+    fixed_opex_eur_per_year = (
+        opex_base_eur_per_year + opex_eur_per_kW_per_year * installed_capacity_kW
     )
-    OPEX_HT_EUR_per_year = (
-        OPEX_fix_HT_EUR_per_year + OPEX_var_HT_EUR_per_year
+    electricity_opex_eur_per_year = (
+        electricity_price_eur_per_MWh * annual_pump_electricity_MWh
     )
-    CRF = capital_recovery_factor(discount_rate, lifetime_years)
-    Cost_HT_EUR_per_year = CAPEX_HT_EUR * CRF + OPEX_HT_EUR_per_year
+    annual_opex_eur_per_year = (
+        fixed_opex_eur_per_year + electricity_opex_eur_per_year
+    )
+    annualized_capex_eur_per_year = total_capex_eur * crf
+    total_annualized_cost_eur_per_year = (
+        annualized_capex_eur_per_year + annual_opex_eur_per_year
+    )
 
     return {
-        "Vdot_max_m3_per_h": Vdot_max_m3_per_h,
-        "V_inj_ann_m3_per_year": V_inj_ann_m3_per_year,
-        "CAPEX_HT_EUR": CAPEX_HT_EUR,
-        "OPEX_fix_HT_EUR_per_year": OPEX_fix_HT_EUR_per_year,
-        "OPEX_var_HT_EUR_per_year": OPEX_var_HT_EUR_per_year,
-        "OPEX_HT_EUR_per_year": OPEX_HT_EUR_per_year,
-        "CRF": CRF,
-        "Cost_HT_EUR_per_year": Cost_HT_EUR_per_year,
-        "lifetime_years": float(lifetime_years),
-        "discount_rate": float(discount_rate),
+        "technology": "htates",
+        "well_depth_m": well_depth_m,
+        "installed_capacity_MW": installed_capacity_MW,
+        "installed_capacity_kW": installed_capacity_kW,
+        "annual_pump_electricity_MWh": annual_pump_electricity_MWh,
+        "n_wells": int(n_wells),
+        "lifetime_years": int(lifetime_years),
+        "wacc": float(wacc),
+        "crf": crf,
+        "capex_well_per_well_eur": capex_well_per_well_eur,
+        "capex_wells_eur": capex_wells_eur,
+        "capex_base_eur": base_capex_eur,
+        "capex_variable_eur": capex_variable_eur,
+        "capex_raw_eur": capex_raw_eur,
+        "capex_contingency_eur": capex_contingency_eur,
+        "total_capex_eur": total_capex_eur,
+        "annualized_capex_eur_per_year": annualized_capex_eur_per_year,
+        "fixed_opex_eur_per_year": fixed_opex_eur_per_year,
+        "electricity_opex_eur_per_year": electricity_opex_eur_per_year,
+        "annual_opex_eur_per_year": annual_opex_eur_per_year,
+        "total_annualized_cost_eur_per_year": total_annualized_cost_eur_per_year,
+        "electricity_price_eur_per_MWh": electricity_price_eur_per_MWh,
     }

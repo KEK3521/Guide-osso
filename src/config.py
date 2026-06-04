@@ -107,21 +107,21 @@ WINTER_MONTHS: list[int] = [10, 11, 12, 1, 2, 3]   # heating season
 BASELINE_EXCEEDANCE_CSV = PROCESSED_DATA_DIR / "baseline_exceedance_profile.csv"
 
 # ---------------------------------------------------------------------------
-# HT-ATES CAPEX parameters  (notebook 08 — calibrate with actual quotes)
+# Technology cost model parameters
 # ---------------------------------------------------------------------------
 
-HTATES_CAPEX_DRILLING: float = 50_000   # €/(m³/h) — drilling + completion per unit flow rate
-HTATES_CAPEX_HP: float       = 800_000  # €/MW_th  — heat pump capital cost per MW thermal
-HTATES_CAPEX_INFRA: float    = 200_000  # €         — fixed infrastructure cost per doublet
-HTATES_OPEX_FRACTION: float  = 0.02     # −         — annual O&M as fraction of total CAPEX
-HTATES_LIFETIME_YR: int      = 30       # yr        — economic lifetime for annualisation
+# Shared cost assumptions from the report cost model.
+PROJECT_WACC: float = 0.10
+ELECTRICITY_PRICE_EUR_PER_MWH: float = 80.0
 
-# Geerts et al. (2026) HT-ATES cost model. These values distinguish installed
-# injection flow capacity [m3/h] from annual injected volume [m3/year].
-HTATES_CAPEX_FACTOR_MEUR_PER_M3H: float = 0.010
-HTATES_FIXED_OPEX_FACTOR_KEUR_PER_M3H_YR: float = 0.77
-HTATES_ELECTRICITY_USE_KWH_PER_M3_INJECTED: float = 1.39
-HTATES_ELECTRICITY_PRICE_EUR_PER_MWH: float = 200.0
+# ThermoGIS HT-ATES economic model.
+HTATES_LIFETIME_YR: int = 30
+HTATES_N_WELLS: int = 2
+HTATES_BASE_CAPEX_EUR: float = 1_100_000.0
+HTATES_VARIABLE_CAPEX_EUR_PER_KW: float = 25.0
+HTATES_CONTINGENCY_FRACTION: float = 0.25
+HTATES_OPEX_BASE_EUR_PER_YEAR: float = 70_000.0
+HTATES_OPEX_EUR_PER_KW_PER_YEAR: float = 6.8
 
-# Weighted average cost of capital used in the report cost model.
-HTATES_DISCOUNT_RATE: float = 0.10
+# Battery cost model.
+BATTERY_LIFETIME_YR: int = 15
