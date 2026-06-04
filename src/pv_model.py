@@ -314,15 +314,28 @@ def fetch_pvgis_hourly_profile(
     startyear: int = 2005,
     endyear: int = 2020,
     target_year: int = 2024,
+    profile_year: int | None = None,
     loss_percent: float = 14,
     timeout_seconds: int = 30,
 ) -> pd.DataFrame:
     """
-    Fetch a PVGIS hourly production profile for 1 kWp and average it to one year.
+    Fetch a PVGIS hourly production profile for 1 kWp.
 
-    PVGIS returns power in W for a 1 kWp system. The output converts this to
-    kW per kWp, which can be multiplied directly by installed MWp to get MW.
+    Two modes, controlled by ``profile_year``:
+      * ``None`` (default): fetch ``startyear``-``endyear`` (2005-2020) and
+        AVERAGE them per (month, day, hour) into one representative "typical
+        year" capacity-factor profile.
+      * an ``int`` (e.g. 2018): fetch ONLY that single historical year, so the
+        profile reflects that year's actual weather (a sunny or dull year).
+
+    Either way the result is re-stamped onto ``target_year`` so it lines up with
+    the demand profile. PVGIS returns power in W for a 1 kWp system; the output
+    is kW per kWp, which multiplied by installed MWp gives MW.
     """
+    # Single-year mode: ask PVGIS for just that one year (no cross-year average).
+    if profile_year is not None:
+        startyear = endyear = int(profile_year)
+
     query = urllib.parse.urlencode(
         {
             "lat": lat,

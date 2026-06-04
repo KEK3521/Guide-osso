@@ -14,6 +14,16 @@ SELECTED_AREA_CODE: str | None = "BU19631000"
 # Example: 0.95 means import/export exceedance is calculated above the P95 level.
 EXCEEDANCE_REFERENCE_PERCENTILE: float = 0.95
 
+# PV capacity-factor profile: which weather to use for the hourly PV shape.
+#   None   -> PVGIS MULTI-YEAR AVERAGE (2005-2020) = a representative "typical
+#             year". This is the default and what the model used before.
+#   <int>  -> a SINGLE historical year, e.g. 2018 for a sunny year or 2017 for a
+#             duller one, to test how much the results depend on the weather.
+#             The chosen year's irradiance is mapped onto the model-year calendar
+#             so it still lines up with the demand profile. Valid range is roughly
+#             2005-2020 (PVGIS hourly radiation coverage).
+PV_PROFILE_YEAR: int | None = None
+
 # HT-ATES variable to map in notebook 04.
 # Options: 'power', 'thermal_efficiency', 'energy_produced', 'energy_stored',
 #          'flow_rate', 'depth', 'temperature', 'thickness', 'permeability',
