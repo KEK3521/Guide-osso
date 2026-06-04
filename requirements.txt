@@ -1,0 +1,9 @@
+# Slim dependency list for the Streamlit webapp (app.py).
+# This is intentionally separate from environment.yml: the webapp's
+# demand -> PV -> exceedance path needs only these, NOT the heavy
+# geopandas / pythermogis stack used by the HT-ATES notebooks.
+streamlit>=1.30
+pandas>=2.0
+numpy>=1.24
+matplotlib>=3.7
+openpyxl>=3.1
