@@ -41,6 +41,15 @@ KWB_MODEL_INPUTS_GPKG = PROCESSED_DATA_DIR / "cbs_buurten_2024_model_inputs.gpkg
 HOME_BATTERY_PARAMETERS_CSV = INPUTS_DIR / "home_battery_5kwh_parameters.csv"
 COMMUNITY_BATTERY_PARAMETERS_CSV = INPUTS_DIR / "community_battery_800kwh_parameters.csv"
 
+# A community battery base unit can be expanded with this many 100 kWh /
+# 25 kW modules. Change this value to test a different modularity constraint.
+COMMUNITY_BATTERY_MAX_MODULES_PER_BASE_UNIT: int = 2
+
+# Behind-the-meter home batteries are not assumed to be fully controllable by
+# the aggregator. The remaining 35% is reserved for household self-consumption,
+# user preferences, and uncertain availability. Community batteries use 100%.
+HOME_BATTERY_AGGREGATOR_AVAILABLE_FRACTION: float = 0.65
+
 # Profile inputs used by notebook 05. KWB should come from the processed project
 # model-input file above; these raw CSVs provide the external archetype, load,
 # PV, and coordinate tables that are not part of the processed KWB table.

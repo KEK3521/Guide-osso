@@ -35,13 +35,13 @@ def plot_annual_net_load_before_after(df: pd.DataFrame, title: str):
     ax.set_ylabel("MW")
     ax.set_xlabel("Timestamp")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="upper right")
+    ax.legend(loc="lower right")
     ax.text(
         0.01,
-        0.96,
+        0.04,
         f"Import limit: {import_limit:.3f} MW\nExport limit: {export_limit:.3f} MW",
         transform=ax.transAxes,
-        va="top",
+        va="bottom",
         bbox={"facecolor": "white", "edgecolor": "0.8", "alpha": 0.9},
     )
     fig.tight_layout()
@@ -67,7 +67,7 @@ def plot_annual_net_load_after_only(df: pd.DataFrame, title: str):
     ax.set_ylabel("MW")
     ax.set_xlabel("Timestamp")
     ax.grid(True, axis="y", alpha=0.25)
-    ax.legend(loc="upper right")
+    ax.legend(loc="lower right")
     fig.tight_layout()
     return fig, ax
 
@@ -159,6 +159,63 @@ def plot_peak_exceedance_month_before_after(df: pd.DataFrame, title: str, mode: 
         va="top",
         bbox={"facecolor": "white", "edgecolor": "0.8", "alpha": 0.9},
     )
+    fig.tight_layout()
+    return fig, ax
+
+
+def plot_calendar_month_before_after(
+    df: pd.DataFrame,
+    month: int,
+    title: str,
+):
+    """Plot baseline and post-dispatch net load for one calendar month."""
+    if month not in range(1, 13):
+        raise ValueError("month must be between 1 and 12.")
+
+    plt = _get_pyplot()
+    data = df.copy()
+    data["timestamp"] = pd.to_datetime(data["timestamp"])
+    month_data = data[data["timestamp"].dt.month == month]
+    if month_data.empty:
+        raise ValueError(f"No timestamps found for calendar month {month}.")
+
+    fig, ax = plt.subplots(figsize=(14, 4.5))
+    import_limit = float(data["import_limit_MW"].iloc[0])
+    export_limit = float(data["export_limit_MW"].iloc[0])
+    ax.plot(
+        month_data["timestamp"],
+        month_data["net_load_MW"],
+        color="0.65",
+        linewidth=0.9,
+        label="Baseline net load",
+    )
+    ax.plot(
+        month_data["timestamp"],
+        month_data["net_load_after_battery_MW"],
+        color="tab:green",
+        linewidth=0.9,
+        label="After battery",
+    )
+    ax.axhline(
+        import_limit,
+        color="tab:blue",
+        linestyle="--",
+        linewidth=1.1,
+        label="Fixed import limit",
+    )
+    ax.axhline(
+        -export_limit,
+        color="tab:orange",
+        linestyle="--",
+        linewidth=1.1,
+        label="Fixed export limit",
+    )
+    ax.axhline(0, color="black", linewidth=0.8)
+    ax.set_title(title)
+    ax.set_ylabel("MW")
+    ax.set_xlabel("Timestamp")
+    ax.grid(True, axis="y", alpha=0.25)
+    ax.legend(loc="upper right")
     fig.tight_layout()
     return fig, ax
 
