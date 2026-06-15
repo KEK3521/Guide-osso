@@ -131,6 +131,9 @@ HTATES_VARIABLE_CAPEX_EUR_PER_KW: float = 25.0
 HTATES_CONTINGENCY_FRACTION: float = 0.25
 HTATES_OPEX_BASE_EUR_PER_YEAR: float = 70_000.0
 HTATES_OPEX_EUR_PER_KW_PER_YEAR: float = 6.8
+# Annual thermal energy moved per unit of auxiliary groundwater-pump electricity.
+# Base case is the midpoint of the 30-40 MWhth/MWhe IEA DHC ATES guidance range.
+HTATES_PUMP_THERMAL_TO_ELECTRICITY_RATIO: float = 35.0
 
 # Battery cost model.
 BATTERY_LIFETIME_YR: int = 15

@@ -15,6 +15,7 @@ from src.config import (
     HTATES_N_WELLS,
     HTATES_OPEX_BASE_EUR_PER_YEAR,
     HTATES_OPEX_EUR_PER_KW_PER_YEAR,
+    HTATES_PUMP_THERMAL_TO_ELECTRICITY_RATIO,
     HTATES_VARIABLE_CAPEX_EUR_PER_KW,
     PROJECT_WACC,
 )
@@ -38,6 +39,46 @@ def _validate_non_negative(name: str, value: float) -> float:
     if value < 0:
         raise ValueError(f"{name} must be non-negative.")
     return value
+
+
+def estimate_htates_auxiliary_pump_electricity(
+    annual_charged_thermal_MWh: float,
+    annual_discharged_thermal_MWh: float,
+    thermal_to_pump_electricity_ratio: float = (
+        HTATES_PUMP_THERMAL_TO_ELECTRICITY_RATIO
+    ),
+) -> dict[str, float]:
+    """Estimate auxiliary pump electricity from annual thermal energy moved."""
+    annual_charged_thermal_MWh = _validate_non_negative(
+        "annual_charged_thermal_MWh", annual_charged_thermal_MWh
+    )
+    annual_discharged_thermal_MWh = _validate_non_negative(
+        "annual_discharged_thermal_MWh", annual_discharged_thermal_MWh
+    )
+    thermal_to_pump_electricity_ratio = float(
+        thermal_to_pump_electricity_ratio
+    )
+    if thermal_to_pump_electricity_ratio <= 0:
+        raise ValueError(
+            "thermal_to_pump_electricity_ratio must be positive."
+        )
+
+    annual_thermal_energy_moved_MWh = (
+        annual_charged_thermal_MWh + annual_discharged_thermal_MWh
+    )
+    annual_pump_electricity_MWh = (
+        annual_thermal_energy_moved_MWh
+        / thermal_to_pump_electricity_ratio
+    )
+    return {
+        "annual_charged_thermal_MWh": annual_charged_thermal_MWh,
+        "annual_discharged_thermal_MWh": annual_discharged_thermal_MWh,
+        "annual_thermal_energy_moved_MWh": annual_thermal_energy_moved_MWh,
+        "thermal_to_pump_electricity_ratio_MWhth_per_MWhe": (
+            thermal_to_pump_electricity_ratio
+        ),
+        "annual_pump_electricity_MWh": annual_pump_electricity_MWh,
+    }
 
 
 def calculate_htates_costs_thermogis(
@@ -64,9 +105,8 @@ def calculate_htates_costs_thermogis(
     installed_capacity_MW:
         Installed HT-ATES thermal capacity from the sizing model [MW].
     annual_pump_electricity_MWh:
-        Annual pump electricity consumption [MWh/year]. If the dispatch model
-        does not calculate this yet, pass zero and report that assumption in
-        the notebook/output table.
+        Annual auxiliary groundwater-pump electricity consumption [MWh/year].
+        Charging heat-pump electricity is not included in this term.
     """
     well_depth_m = float(well_depth_m)
     installed_capacity_MW = _validate_non_negative(
