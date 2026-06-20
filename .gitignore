@@ -30,6 +30,10 @@ outputs/figures/*
 !outputs/figures/.gitkeep
 outputs/tables/*
 !outputs/tables/.gitkeep
+outputs/results/*
+!outputs/results/.gitkeep
+outputs/scenarios/*
+!outputs/scenarios/.gitkeep
 
 # VS Code workspace settings (machine-specific)
 .vscode/

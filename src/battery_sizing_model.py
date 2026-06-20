@@ -15,6 +15,40 @@ from battery_cost_model import (
     calculate_modular_community_battery_costs,
     estimate_annual_grid_charged_electricity,
 )
+from exceedance_model import (
+    calculate_exceedance,
+    calculate_net_load,
+    summarize_annual_exceedance,
+)
+
+
+def _prepare_baseline_for_sizing(
+    df: pd.DataFrame,
+    percentile: float,
+    timestep_hours: float,
+    fixed_limits: tuple[float, float] | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Prepare baseline exceedance, optionally with externally fixed limits."""
+    if fixed_limits is None:
+        return prepare_baseline_profile(
+            df,
+            percentile=percentile,
+            timestep_hours=timestep_hours,
+        )
+
+    import_limit_MW, export_limit_MW = fixed_limits
+    baseline_df = calculate_net_load(df)
+    baseline_df = calculate_exceedance(
+        baseline_df,
+        import_limit_MW=float(import_limit_MW),
+        export_limit_MW=float(export_limit_MW),
+    )
+    baseline_summary = summarize_annual_exceedance(
+        baseline_df,
+        timestep_hours=timestep_hours,
+        percentile=percentile,
+    )
+    return baseline_df, baseline_summary
 
 
 def _default_max_units(battery_params: dict[str, Any]) -> int:
@@ -271,16 +305,18 @@ def run_battery_sizing_for_scenario(
     tolerance_MW: float = 0.001,
     percentile: float = 0.95,
     available_capacity_fraction: float = 1.0,
+    fixed_limits: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """Run import-only, export-only, and combined sizing for one battery CSV."""
     if not 0 <= available_capacity_fraction <= 1:
         raise ValueError("available_capacity_fraction must be between 0 and 1.")
 
     battery_params = load_battery_parameters(parameter_csv_path)
-    baseline_df, baseline_summary = prepare_baseline_profile(
+    baseline_df, baseline_summary = _prepare_baseline_for_sizing(
         df,
         percentile=percentile,
         timestep_hours=float(battery_params.get("timestep_h", 1.0)),
+        fixed_limits=fixed_limits,
     )
 
     cache: dict[int, pd.DataFrame] = {}
@@ -339,6 +375,7 @@ def run_modular_community_battery_sizing(
     module_energy_MWh: float = 0.1,
     module_power_MW: float = 0.025,
     modular_integration_premium: float = 0.10,
+    fixed_limits: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     """
     Select the lowest-cost feasible modular community battery configuration.
@@ -363,10 +400,11 @@ def run_modular_community_battery_sizing(
             raise ValueError(f"{name} must be positive.")
 
     battery_params = load_battery_parameters(parameter_csv_path)
-    baseline_df, baseline_summary = prepare_baseline_profile(
+    baseline_df, baseline_summary = _prepare_baseline_for_sizing(
         df,
         percentile=percentile,
         timestep_hours=float(battery_params.get("timestep_h", 1.0)),
+        fixed_limits=fixed_limits,
     )
     timestep_hours = float(battery_params.get("timestep_h", 1.0))
     baseline_import_hours = int(
