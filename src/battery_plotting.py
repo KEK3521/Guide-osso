@@ -19,15 +19,25 @@ def _time_axis(df: pd.DataFrame):
     return df.index
 
 
-def plot_annual_net_load_before_after(df: pd.DataFrame, title: str):
-    """Plot annual net load before and after battery dispatch."""
+def plot_annual_net_load_before_after(
+    df: pd.DataFrame,
+    title: str,
+    storage_label: str = "battery",
+):
+    """Plot annual net load before and after storage dispatch."""
     plt = _get_pyplot()
     fig, ax = plt.subplots(figsize=(14, 4.5))
     x = _time_axis(df)
     import_limit = float(df["import_limit_MW"].iloc[0])
     export_limit = float(df["export_limit_MW"].iloc[0])
     ax.plot(x, df["net_load_MW"], color="0.65", linewidth=0.6, label="Baseline net load")
-    ax.plot(x, df["net_load_after_battery_MW"], color="tab:green", linewidth=0.7, label="After battery")
+    ax.plot(
+        x,
+        df["net_load_after_battery_MW"],
+        color="tab:green",
+        linewidth=0.7,
+        label=f"After {storage_label}",
+    )
     ax.axhline(import_limit, color="tab:blue", linestyle="--", linewidth=1.1, label="Fixed import limit")
     ax.axhline(-export_limit, color="tab:orange", linestyle="--", linewidth=1.1, label="Fixed export limit")
     ax.axhline(0, color="black", linewidth=0.8)
@@ -48,8 +58,12 @@ def plot_annual_net_load_before_after(df: pd.DataFrame, title: str):
     return fig, ax
 
 
-def plot_annual_net_load_after_only(df: pd.DataFrame, title: str):
-    """Plot only the post-battery annual net load against the fixed limits."""
+def plot_annual_net_load_after_only(
+    df: pd.DataFrame,
+    title: str,
+    storage_label: str = "battery",
+):
+    """Plot only the post-storage annual net load against the fixed limits."""
     plt = _get_pyplot()
     fig, ax = plt.subplots(figsize=(14, 4.5))
     x = _time_axis(df)
@@ -57,7 +71,7 @@ def plot_annual_net_load_after_only(df: pd.DataFrame, title: str):
     export_limit = float(df["export_limit_MW"].iloc[0])
     after = df["net_load_after_battery_MW"]
 
-    ax.plot(x, after, color="tab:green", linewidth=0.75, label="Net load after battery")
+    ax.plot(x, after, color="tab:green", linewidth=0.75, label=f"Net load after {storage_label}")
     ax.axhline(import_limit, color="tab:blue", linestyle="--", linewidth=1.1, label="Fixed import limit")
     ax.axhline(-export_limit, color="tab:orange", linestyle="--", linewidth=1.1, label="Fixed export limit")
     ax.axhline(0, color="black", linewidth=0.8)
@@ -72,7 +86,12 @@ def plot_annual_net_load_after_only(df: pd.DataFrame, title: str):
     return fig, ax
 
 
-def plot_zoom_week(df: pd.DataFrame, title: str, mode: str = "import"):
+def plot_zoom_week(
+    df: pd.DataFrame,
+    title: str,
+    mode: str = "import",
+    storage_label: str = "battery",
+):
     """Plot a seven-day window around the largest import or export event."""
     plt = _get_pyplot()
     data = df.copy()
@@ -93,7 +112,12 @@ def plot_zoom_week(df: pd.DataFrame, title: str, mode: str = "import"):
 
     fig, ax = plt.subplots(figsize=(13, 4))
     ax.plot(zoom["timestamp"], zoom["net_load_MW"], label="Baseline net load", linewidth=1.0)
-    ax.plot(zoom["timestamp"], zoom["net_load_after_battery_MW"], label="After battery", linewidth=1.0)
+    ax.plot(
+        zoom["timestamp"],
+        zoom["net_load_after_battery_MW"],
+        label=f"After {storage_label}",
+        linewidth=1.0,
+    )
     ax.axhline(limit_value, color="tab:blue" if mode == "import" else "tab:orange", linestyle="--", label=limit_label)
     ax.axhline(0, color="black", linewidth=0.8)
     ax.set_title(title)
@@ -104,7 +128,12 @@ def plot_zoom_week(df: pd.DataFrame, title: str, mode: str = "import"):
     return fig, ax
 
 
-def plot_peak_exceedance_month_before_after(df: pd.DataFrame, title: str, mode: str = "import"):
+def plot_peak_exceedance_month_before_after(
+    df: pd.DataFrame,
+    title: str,
+    mode: str = "import",
+    storage_label: str = "battery",
+):
     """
     Plot the calendar month with the most import or export exceedance hours.
 
@@ -141,7 +170,7 @@ def plot_peak_exceedance_month_before_after(df: pd.DataFrame, title: str, mode: 
         month_data["net_load_after_battery_MW"],
         color="tab:green",
         linewidth=0.9,
-        label="After battery",
+        label=f"After {storage_label}",
     )
     ax.axhline(import_limit, color="tab:blue", linestyle="--", linewidth=1.1, label="Fixed import limit")
     ax.axhline(-export_limit, color="tab:orange", linestyle="--", linewidth=1.1, label="Fixed export limit")
@@ -167,6 +196,7 @@ def plot_calendar_month_before_after(
     df: pd.DataFrame,
     month: int,
     title: str,
+    storage_label: str = "battery",
 ):
     """Plot baseline and post-dispatch net load for one calendar month."""
     if month not in range(1, 13):
@@ -194,7 +224,7 @@ def plot_calendar_month_before_after(
         month_data["net_load_after_battery_MW"],
         color="tab:green",
         linewidth=0.9,
-        label="After battery",
+        label=f"After {storage_label}",
     )
     ax.axhline(
         import_limit,
@@ -220,7 +250,11 @@ def plot_calendar_month_before_after(
     return fig, ax
 
 
-def plot_residual_exceedance_duration_curve(df: pd.DataFrame, title: str):
+def plot_residual_exceedance_duration_curve(
+    df: pd.DataFrame,
+    title: str,
+    storage_label: str = "battery",
+):
     """Plot before/after exceedance duration curves."""
     plt = _get_pyplot()
     before = df["total_exceedance_MW"].sort_values(ascending=False).reset_index(drop=True)
@@ -228,7 +262,7 @@ def plot_residual_exceedance_duration_curve(df: pd.DataFrame, title: str):
 
     fig, ax = plt.subplots(figsize=(10, 4))
     ax.plot(before, label="Baseline exceedance", linewidth=1.2)
-    ax.plot(after, label="Residual exceedance after battery", linewidth=1.2)
+    ax.plot(after, label=f"Residual exceedance after {storage_label}", linewidth=1.2)
     ax.set_title(title)
     ax.set_ylabel("MW above fixed limits")
     ax.set_xlabel("Hours sorted from highest to lowest")
@@ -242,22 +276,25 @@ def save_battery_dispatch_plots(
     output_dir: str | Path,
     prefix: str,
     title_prefix: str,
+    storage_label: str = "battery",
 ) -> list[Path]:
-    """Create and save the standard battery dispatch figures."""
+    """Create and save the standard storage dispatch figures."""
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
     plot_specs = [
         (
             lambda: plot_annual_net_load_before_after(
                 df,
-                f"{title_prefix}: annual net load before and after battery",
+                f"{title_prefix}: annual net load before and after {storage_label}",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_annual_net_load_before_after.png",
         ),
         (
             lambda: plot_annual_net_load_after_only(
                 df,
-                f"{title_prefix}: annual net load after battery",
+                f"{title_prefix}: annual net load after {storage_label}",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_annual_net_load_after_only.png",
         ),
@@ -266,6 +303,7 @@ def save_battery_dispatch_plots(
                 df,
                 f"{title_prefix}: winter import peak week",
                 mode="import",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_winter_import_week.png",
         ),
@@ -274,6 +312,7 @@ def save_battery_dispatch_plots(
                 df,
                 f"{title_prefix}: month with most import exceedance hours",
                 mode="import",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_peak_import_month_before_after.png",
         ),
@@ -282,6 +321,7 @@ def save_battery_dispatch_plots(
                 df,
                 f"{title_prefix}: summer export peak week",
                 mode="export",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_summer_export_week.png",
         ),
@@ -290,6 +330,7 @@ def save_battery_dispatch_plots(
                 df,
                 f"{title_prefix}: month with most export exceedance hours",
                 mode="export",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_peak_export_month_before_after.png",
         ),
@@ -297,6 +338,7 @@ def save_battery_dispatch_plots(
             lambda: plot_residual_exceedance_duration_curve(
                 df,
                 f"{title_prefix}: residual exceedance duration curve",
+                storage_label=storage_label,
             ),
             output_path / f"{prefix}_residual_exceedance_duration_curve.png",
         ),

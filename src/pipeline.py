@@ -998,6 +998,21 @@ def _run_plots_safely(
         return []
 
 
+def _save_htates_dispatch_plots(dispatch: pd.DataFrame, output_dir: Path) -> list[Path]:
+    """Save standard dispatch figures for HT-ATES using the storage plotting helper."""
+    if "net_load_after_ates_MW" not in dispatch.columns:
+        raise ValueError("HT-ATES dispatch profile is missing net_load_after_ates_MW.")
+    plot_df = dispatch.copy()
+    plot_df["net_load_after_battery_MW"] = plot_df["net_load_after_ates_MW"]
+    return save_battery_dispatch_plots(
+        plot_df,
+        output_dir,
+        "htates_dispatch",
+        "HT-ATES",
+        storage_label="HT-ATES",
+    )
+
+
 def run_base_case(
     output_dir: str | Path = PROJECT_ROOT / "outputs",
     no_plots: bool = False,
@@ -1173,6 +1188,12 @@ def run_base_case(
     htates_sizing, htates_dispatch_summary, htates_cost_df = (
         _run_htates_for_area(selected_area_code, metadata, baseline_profile, config)
     )
+    if not config.no_plots:
+        htates_dispatch = pd.read_csv(config.results_dir / "htates_dispatch_profile.csv")
+        _run_plots_safely(
+            lambda: _save_htates_dispatch_plots(htates_dispatch, config.figures_dir),
+            "HT-ATES",
+        )
 
     technology_cost_summary = pd.concat(
         [htates_cost_df, home_cost_df, community_cost_df],
