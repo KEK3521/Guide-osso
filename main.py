@@ -26,7 +26,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=["base", "economic-sensitivity", "technical-sensitivity", "all"],
+        choices=[
+            "base",
+            "economic-sensitivity",
+            "technical-sensitivity",
+            "technical-sensitivity-general",
+            "technical-sensitivity-technology-specific",
+            "all",
+        ],
         default="base",
         help="Pipeline mode to run.",
     )

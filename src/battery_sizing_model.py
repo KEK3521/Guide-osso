@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,42 @@ from exceedance_model import (
     calculate_net_load,
     summarize_annual_exceedance,
 )
+
+
+def _dispatch_cache_signature(df: pd.DataFrame) -> str:
+    """Compact signature for a fixed net-load/limit profile used in dispatch caching."""
+    columns = ["net_load_MW", "import_limit_MW", "export_limit_MW"]
+    missing = [col for col in columns if col not in df.columns]
+    if missing:
+        raise ValueError(f"Cannot cache dispatch; missing columns: {missing}")
+    hashed = pd.util.hash_pandas_object(df[columns], index=False).to_numpy()
+    return hashlib.blake2b(hashed.tobytes(), digest_size=16).hexdigest()
+
+
+def _dispatch_cache_key(
+    df: pd.DataFrame,
+    total_energy_MWh: float,
+    total_power_MW: float,
+    eta_charge: float,
+    eta_discharge: float,
+    soc_initial_fraction: float,
+    soc_min_fraction: float,
+    soc_max_fraction: float,
+    horizon_hours: int,
+    timestep_hours: float,
+) -> tuple[Any, ...]:
+    return (
+        _dispatch_cache_signature(df),
+        round(float(total_energy_MWh), 9),
+        round(float(total_power_MW), 9),
+        round(float(eta_charge), 9),
+        round(float(eta_discharge), 9),
+        round(float(soc_initial_fraction), 9),
+        round(float(soc_min_fraction), 9),
+        round(float(soc_max_fraction), 9),
+        int(horizon_hours),
+        round(float(timestep_hours), 9),
+    )
 
 
 def _prepare_baseline_for_sizing(
@@ -78,6 +115,7 @@ def test_battery_size(
     baseline_summary: pd.DataFrame | None = None,
     tolerance_MW: float = 0.001,
     available_capacity_fraction: float = 1.0,
+    dispatch_result_cache: dict[tuple[Any, ...], pd.DataFrame] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Dispatch and summarize one candidate integer number of battery units."""
     if n_units < 0:
@@ -109,19 +147,45 @@ def test_battery_size(
     if aggregator_available_power_MW > total_installed_power_MW + 1e-12:
         raise ValueError("Available power capacity cannot exceed installed capacity.")
 
-    dispatched = dispatch_battery_rolling_horizon(
-        df,
-        total_energy_MWh=aggregator_available_energy_MWh,
-        total_power_MW=aggregator_available_power_MW,
-        eta_charge=float(battery_params.get("eta_charge", 0.95)),
-        eta_discharge=float(battery_params.get("eta_discharge", 0.95)),
-        soc_initial_fraction=float(battery_params.get("soc_initial_fraction", 0.5)),
-        soc_min_fraction=float(battery_params.get("soc_min_fraction", 0.0)),
-        soc_max_fraction=float(battery_params.get("soc_max_fraction", 1.0)),
-        horizon_hours=int(float(battery_params.get("dispatch_horizon_h", 48))),
-        timestep_hours=float(battery_params.get("timestep_h", 1.0)),
-        tolerance=1e-6,
-    )
+    eta_charge = float(battery_params.get("eta_charge", 0.95))
+    eta_discharge = float(battery_params.get("eta_discharge", 0.95))
+    soc_initial_fraction = float(battery_params.get("soc_initial_fraction", 0.5))
+    soc_min_fraction = float(battery_params.get("soc_min_fraction", 0.0))
+    soc_max_fraction = float(battery_params.get("soc_max_fraction", 1.0))
+    horizon_hours = int(float(battery_params.get("dispatch_horizon_h", 48)))
+    timestep_hours = float(battery_params.get("timestep_h", 1.0))
+    cache_key = None
+    if dispatch_result_cache is not None:
+        cache_key = _dispatch_cache_key(
+            df,
+            aggregator_available_energy_MWh,
+            aggregator_available_power_MW,
+            eta_charge,
+            eta_discharge,
+            soc_initial_fraction,
+            soc_min_fraction,
+            soc_max_fraction,
+            horizon_hours,
+            timestep_hours,
+        )
+    if cache_key is not None and cache_key in dispatch_result_cache:
+        dispatched = dispatch_result_cache[cache_key].copy()
+    else:
+        dispatched = dispatch_battery_rolling_horizon(
+            df,
+            total_energy_MWh=aggregator_available_energy_MWh,
+            total_power_MW=aggregator_available_power_MW,
+            eta_charge=eta_charge,
+            eta_discharge=eta_discharge,
+            soc_initial_fraction=soc_initial_fraction,
+            soc_min_fraction=soc_min_fraction,
+            soc_max_fraction=soc_max_fraction,
+            horizon_hours=horizon_hours,
+            timestep_hours=timestep_hours,
+            tolerance=1e-6,
+        )
+        if cache_key is not None:
+            dispatch_result_cache[cache_key] = dispatched.copy()
     dispatched["battery_installed_energy_MWh"] = total_installed_energy_MWh
     dispatched["battery_installed_power_MW"] = total_installed_power_MW
     dispatched["aggregator_available_fraction"] = available_capacity_fraction
@@ -188,6 +252,7 @@ def find_minimum_battery_size(
     result_cache: dict[int, pd.DataFrame] | None = None,
     dispatch_cache: dict[int, pd.DataFrame] | None = None,
     available_capacity_fraction: float = 1.0,
+    dispatch_result_cache: dict[tuple[Any, ...], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """
     Find the smallest integer unit count that reaches one target.
@@ -212,6 +277,7 @@ def find_minimum_battery_size(
                 baseline_summary=baseline_summary,
                 tolerance_MW=tolerance_MW,
                 available_capacity_fraction=available_capacity_fraction,
+                dispatch_result_cache=dispatch_result_cache,
             )
             # Candidate searches only need the one-row summary. Retaining every
             # full 8760-hour dispatch profile can otherwise exhaust memory.
@@ -227,6 +293,7 @@ def find_minimum_battery_size(
                 baseline_summary=baseline_summary,
                 tolerance_MW=tolerance_MW,
                 available_capacity_fraction=available_capacity_fraction,
+                dispatch_result_cache=dispatch_result_cache,
             )
             final_dispatches[n_units] = dispatch
         return final_dispatches[n_units]
@@ -306,6 +373,7 @@ def run_battery_sizing_for_scenario(
     percentile: float = 0.95,
     available_capacity_fraction: float = 1.0,
     fixed_limits: tuple[float, float] | None = None,
+    dispatch_result_cache: dict[tuple[Any, ...], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """Run import-only, export-only, and combined sizing for one battery CSV."""
     if not 0 <= available_capacity_fraction <= 1:
@@ -332,6 +400,7 @@ def run_battery_sizing_for_scenario(
             result_cache=cache,
             dispatch_cache=dispatch_cache,
             available_capacity_fraction=available_capacity_fraction,
+            dispatch_result_cache=dispatch_result_cache,
         )
         for target in ["import", "export", "both"]
     }
@@ -376,6 +445,7 @@ def run_modular_community_battery_sizing(
     module_power_MW: float = 0.025,
     modular_integration_premium: float = 0.10,
     fixed_limits: tuple[float, float] | None = None,
+    dispatch_result_cache: dict[tuple[Any, ...], pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
     """
     Select the lowest-cost feasible modular community battery configuration.
@@ -429,29 +499,44 @@ def run_modular_community_battery_sizing(
                 n_base_units * base_power_MW
                 + n_modules * module_power_MW
             )
-            dispatched = dispatch_battery_rolling_horizon(
-                baseline_df,
-                total_energy_MWh=installed_energy_MWh,
-                total_power_MW=installed_power_MW,
-                eta_charge=float(battery_params.get("eta_charge", 0.95)),
-                eta_discharge=float(
-                    battery_params.get("eta_discharge", 0.95)
-                ),
-                soc_initial_fraction=float(
-                    battery_params.get("soc_initial_fraction", 0.5)
-                ),
-                soc_min_fraction=float(
-                    battery_params.get("soc_min_fraction", 0.0)
-                ),
-                soc_max_fraction=float(
-                    battery_params.get("soc_max_fraction", 1.0)
-                ),
-                horizon_hours=int(
-                    float(battery_params.get("dispatch_horizon_h", 48))
-                ),
-                timestep_hours=timestep_hours,
-                tolerance=1e-6,
-            )
+            eta_charge = float(battery_params.get("eta_charge", 0.95))
+            eta_discharge = float(battery_params.get("eta_discharge", 0.95))
+            soc_initial_fraction = float(battery_params.get("soc_initial_fraction", 0.5))
+            soc_min_fraction = float(battery_params.get("soc_min_fraction", 0.0))
+            soc_max_fraction = float(battery_params.get("soc_max_fraction", 1.0))
+            horizon_hours = int(float(battery_params.get("dispatch_horizon_h", 48)))
+            cache_key = None
+            if dispatch_result_cache is not None:
+                cache_key = _dispatch_cache_key(
+                    baseline_df,
+                    installed_energy_MWh,
+                    installed_power_MW,
+                    eta_charge,
+                    eta_discharge,
+                    soc_initial_fraction,
+                    soc_min_fraction,
+                    soc_max_fraction,
+                    horizon_hours,
+                    timestep_hours,
+                )
+            if cache_key is not None and cache_key in dispatch_result_cache:
+                dispatched = dispatch_result_cache[cache_key].copy()
+            else:
+                dispatched = dispatch_battery_rolling_horizon(
+                    baseline_df,
+                    total_energy_MWh=installed_energy_MWh,
+                    total_power_MW=installed_power_MW,
+                    eta_charge=eta_charge,
+                    eta_discharge=eta_discharge,
+                    soc_initial_fraction=soc_initial_fraction,
+                    soc_min_fraction=soc_min_fraction,
+                    soc_max_fraction=soc_max_fraction,
+                    horizon_hours=horizon_hours,
+                    timestep_hours=timestep_hours,
+                    tolerance=1e-6,
+                )
+                if cache_key is not None:
+                    dispatch_result_cache[cache_key] = dispatched.copy()
             dispatch_summary = summarize_battery_dispatch(
                 dispatched,
                 baseline_summary,

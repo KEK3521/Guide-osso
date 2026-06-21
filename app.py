@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import contextlib
+import html
+import importlib
 import io
 import json
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 import streamlit as st
@@ -21,13 +23,18 @@ if str(PROJECT_ROOT) not in sys.path:
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from pipeline import run_mode  # noqa: E402
+import battery_sizing_model as battery_sizing_module  # noqa: E402
+import pipeline as pipeline_module  # noqa: E402
 from config import (  # noqa: E402
     HTATES_BUFFER_M,
     KWB_MODEL_INPUTS_CSV,
     KWB_MODEL_INPUTS_GPKG,
     MAP_CONTEXT_BUFFER_METERS,
 )
+
+battery_sizing_module = importlib.reload(battery_sizing_module)
+pipeline_module = importlib.reload(pipeline_module)
+run_mode = pipeline_module.run_mode
 
 
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
@@ -52,7 +59,30 @@ FULL_ANALYSIS_RESULT_FILES = [
     "economic_sensitivity_summary.csv",
     "technical_sensitivity_results.csv",
     "technical_sensitivity_summary.csv",
+    "technical_sensitivity_general_results.csv",
+    "technical_sensitivity_general_summary.csv",
+    "technical_sensitivity_technology_specific_results.csv",
+    "technical_sensitivity_technology_specific_summary.csv",
 ]
+
+SENSITIVITY_RESULT_FILES = {
+    "economic": [
+        "economic_sensitivity_results.csv",
+        "economic_sensitivity_summary.csv",
+    ],
+    "technical": [
+        "technical_sensitivity_results.csv",
+        "technical_sensitivity_summary.csv",
+    ],
+    "technical_general": [
+        "technical_sensitivity_general_results.csv",
+        "technical_sensitivity_general_summary.csv",
+    ],
+    "technical_specific": [
+        "technical_sensitivity_technology_specific_results.csv",
+        "technical_sensitivity_technology_specific_summary.csv",
+    ],
+}
 
 
 def safe_folder_name(value: str) -> str:
@@ -62,19 +92,35 @@ def safe_folder_name(value: str) -> str:
     return safe or "selected_area"
 
 
-def scenario_folder_name(area_code: str) -> str:
+def pv_profile_option_label(pv_profile_year: int | None) -> str:
+    return "PVGIS average 2005-2020" if pv_profile_year is None else f"PVGIS year {int(pv_profile_year)}"
+
+
+def pv_profile_year_from_label(label: str) -> int | None:
+    if "average" in str(label).casefold():
+        return None
+    match = re.search(r"(\d{4})", str(label))
+    return int(match.group(1)) if match else None
+
+
+def pv_profile_folder_suffix(pv_profile_year: int | None) -> str:
+    return "" if pv_profile_year is None else f"_PVGIS_{int(pv_profile_year)}"
+
+
+def scenario_folder_name(area_code: str, pv_profile_year: int | None = None) -> str:
     """Return the preferred readable cache folder name for an area."""
     code = str(area_code or "").upper()
     if not code:
         return "selected_area"
     name = area_display_name(code)
     label = f"{name}_{code}" if name and name != code else code
+    label = f"{label}{pv_profile_folder_suffix(pv_profile_year)}"
     return safe_folder_name(label)
 
 
-def scenario_output_dir(area_code: str) -> Path:
+def scenario_output_dir(area_code: str, pv_profile_year: int | None = None) -> Path:
     """Return the cache folder for one selected BU/WK scenario."""
-    return SCENARIOS_DIR / scenario_folder_name(area_code)
+    return SCENARIOS_DIR / scenario_folder_name(area_code, pv_profile_year)
 
 
 def legacy_scenario_output_dir(area_code: str) -> Path:
@@ -82,46 +128,57 @@ def legacy_scenario_output_dir(area_code: str) -> Path:
     return SCENARIOS_DIR / str(area_code or "").upper()
 
 
-def scenario_output_dirs(area_code: str) -> list[Path]:
+def scenario_output_dirs(area_code: str, pv_profile_year: int | None = None) -> list[Path]:
     """Return preferred and legacy cache folders, without duplicates."""
-    preferred = scenario_output_dir(area_code)
+    preferred = scenario_output_dir(area_code, pv_profile_year)
+    if pv_profile_year is not None:
+        return [preferred]
     legacy = legacy_scenario_output_dir(area_code)
     return [preferred] if preferred == legacy else [preferred, legacy]
 
 
-def scenario_results_dir(area_code: str) -> Path:
-    return scenario_output_dir(area_code) / "results"
+def scenario_results_dir(area_code: str, pv_profile_year: int | None = None) -> Path:
+    return scenario_output_dir(area_code, pv_profile_year) / "results"
 
 
-def scenario_figures_dir(area_code: str) -> Path:
-    return scenario_output_dir(area_code) / "figures"
+def scenario_figures_dir(area_code: str, pv_profile_year: int | None = None) -> Path:
+    return scenario_output_dir(area_code, pv_profile_year) / "figures"
 
 
-def cached_result_files(area_code: str, mode: str, output_dir: Path | None = None) -> list[Path]:
-    results_dir = (output_dir or scenario_output_dir(area_code)) / "results"
+def cached_result_files(
+    area_code: str,
+    mode: str,
+    output_dir: Path | None = None,
+    pv_profile_year: int | None = None,
+) -> list[Path]:
+    results_dir = (output_dir or scenario_output_dir(area_code, pv_profile_year)) / "results"
     names = list(BASE_RESULT_FILES)
     if mode == "all":
         names.extend(FULL_ANALYSIS_RESULT_FILES)
     return [results_dir / name for name in names]
 
 
-def has_cached_results(area_code: str, mode: str) -> bool:
+def has_cached_results(area_code: str, mode: str, pv_profile_year: int | None = None) -> bool:
     """Check whether the selected area already has saved outputs for this mode."""
     return any(
         all(path.exists() for path in cached_result_files(area_code, mode, output_dir))
-        for output_dir in scenario_output_dirs(area_code)
+        for output_dir in scenario_output_dirs(area_code, pv_profile_year)
     )
 
 
-def cached_scenario_output_dir(area_code: str, mode: str) -> Path:
+def cached_scenario_output_dir(
+    area_code: str,
+    mode: str,
+    pv_profile_year: int | None = None,
+) -> Path:
     """Return the folder to display: cached preferred/legacy folder, else preferred."""
-    for output_dir in scenario_output_dirs(area_code):
+    for output_dir in scenario_output_dirs(area_code, pv_profile_year):
         if all(path.exists() for path in cached_result_files(area_code, mode, output_dir)):
             return output_dir
-    for output_dir in scenario_output_dirs(area_code):
+    for output_dir in scenario_output_dirs(area_code, pv_profile_year):
         if (output_dir / "results" / "technology_results.csv").exists():
             return output_dir
-    return scenario_output_dir(area_code)
+    return scenario_output_dir(area_code, pv_profile_year)
 
 
 def infer_area_type(area_code: str | None) -> str:
@@ -1157,7 +1214,9 @@ def _format_cost_value(value: Any, digits: int = 0, suffix: str = "") -> str:
     try:
         number = float(value)
     except (TypeError, ValueError):
-        return "n/a"
+        if value is None:
+            return "n/a"
+        return str(value)
     if pd.isna(number):
         return "n/a"
     return f"{number:,.{digits}f}{suffix}"
@@ -1178,6 +1237,8 @@ def _symbol_html_legacy_encoding_artifact(symbol: Any) -> str:
         if "_" not in token:
             return token
         base, subscript = token.split("_", 1)
+        if base == "lambda":
+            base = "&lambda;"
         subscript = subscript.replace("_", ",")
         return f"{base}<sub>{subscript}</sub>"
 
@@ -1208,6 +1269,8 @@ def _symbol_html(symbol: Any) -> str:
         if "_" not in token:
             return token
         base, subscript = token.split("_", 1)
+        if base == "lambda":
+            base = "&lambda;"
         subscript = subscript.replace("_", ",")
         return f"{base}<sub>{subscript}</sub>"
 
@@ -1221,7 +1284,44 @@ def _symbol_html(symbol: Any) -> str:
     return f'<span class="math-symbol">{"".join(pieces)}</span>'
 
 
-def _render_cost_table(df: pd.DataFrame, symbol_col: str = "Symbol") -> None:
+def _cost_breakdown_row_class(row: pd.Series) -> str:
+    """Classify calculated cost rows for report-style visual grouping."""
+    component = str(row.get("Cost component", "")).strip().casefold()
+    if component == "fixed/power opex" or component in {
+        "battery fixed opex",
+        "fixed opex",
+    }:
+        return "cost-section-start"
+    if component == "total annual opex":
+        return "cost-opex-total"
+    if component == "total annualized cost":
+        return "cost-section-start cost-grand-total"
+    if component == "annualized capex":
+        return "cost-annualized"
+    return ""
+
+
+def _dataframe_to_html_with_row_classes(
+    df: pd.DataFrame,
+    classes: str,
+    row_class_fn: Callable[[pd.Series], str] | None = None,
+) -> str:
+    """Convert a DataFrame to HTML while allowing semantic row classes."""
+    header = "".join(f"<th>{html.escape(str(col))}</th>" for col in df.columns)
+    body_rows = []
+    for _, row in df.iterrows():
+        row_class = row_class_fn(row) if row_class_fn else ""
+        class_attr = f' class="{row_class}"' if row_class else ""
+        cells = "".join(f"<td>{value}</td>" for value in row)
+        body_rows.append(f"<tr{class_attr}>{cells}</tr>")
+    return f'<table class="{classes}"><thead><tr>{header}</tr></thead><tbody>{"".join(body_rows)}</tbody></table>'
+
+
+def _render_cost_table(
+    df: pd.DataFrame,
+    symbol_col: str = "Symbol",
+    table_kind: str = "default",
+) -> None:
     """Render a compact HTML table so mathematical symbols can use real subscripts."""
     if df is None or df.empty:
         st.warning("No table data available.")
@@ -1229,13 +1329,20 @@ def _render_cost_table(df: pd.DataFrame, symbol_col: str = "Symbol") -> None:
     display = df.copy()
     if symbol_col in display.columns:
         display[symbol_col] = display[symbol_col].map(_symbol_html)
-    html = display.to_html(
-        escape=False,
-        index=False,
-        classes="cost-analysis-table",
-        border=0,
-    )
+    table_classes = "cost-analysis-table"
+    row_class_fn = None
+    if table_kind == "breakdown":
+        table_classes += " calculated-cost-breakdown"
+        row_class_fn = _cost_breakdown_row_class
+    html = _dataframe_to_html_with_row_classes(display, table_classes, row_class_fn)
     st.markdown(f'<div class="cost-analysis-table-wrap">{html}</div>', unsafe_allow_html=True)
+
+
+def _render_formula_chain(formula_steps: list[tuple[str, str]]) -> None:
+    """Render a chronological formula chain in a Streamlit expander."""
+    for step_number, (label, formula) in enumerate(formula_steps, start=1):
+        st.markdown(f"**{step_number}. {label}**")
+        st.latex(formula)
 
 
 def _cost_row(label: str, symbol: str, value: Any, unit: str, digits: int = 0) -> dict[str, str]:
@@ -1287,6 +1394,50 @@ def technology_cost_sections(
             "OPEX_fix": "Fixed and power-related annual operating expenditure [EUR/year]",
             "OPEX_pump": "Auxiliary groundwater pumping electricity cost [EUR/year]",
         }
+        all_terms = {
+            "C_ann": "Total annualized cost [EUR/year]",
+            "CAPEX_HT": "Total HT-ATES capital expenditure [EUR]",
+            "CRF": "Capital recovery factor [-]",
+            "r": "Weighted average cost of capital [-]",
+            "n": "Technical/economic lifetime [years]",
+            "P_HT,MW": "Installed HT-ATES thermal power [MWth]",
+            "P_HT,kW": "Installed HT-ATES thermal power [kWth]",
+            "d": "Average well depth [m]",
+            "C_well": "Cost per HT-ATES well [EUR/well]",
+            "N_wells": "Number of HT-ATES wells [-]",
+            "CAPEX_wells": "Total well CAPEX [EUR]",
+            "CAPEX_base": "Fixed/base HT-ATES CAPEX [EUR]",
+            "c_var": "Variable CAPEX per installed thermal kW [EUR/kWth]",
+            "CAPEX_var": "Variable HT-ATES CAPEX [EUR]",
+            "CAPEX_raw": "CAPEX before contingency [EUR]",
+            "f_cont": "Contingency fraction [-]",
+            "CAPEX_cont": "Contingency CAPEX [EUR]",
+            "OPEX_base": "Fixed base OPEX [EUR/year]",
+            "c_OPEX,kW": "Power-related OPEX per installed thermal kW [EUR/kWth/year]",
+            "OPEX_fix": "Fixed and power-related annual OPEX [EUR/year]",
+            "E_ch,th,ann": "Annual thermal energy charged/injected [MWhth/year]",
+            "E_dis,th,ann": "Annual thermal energy discharged/recovered [MWhth/year]",
+            "R_pump": "Thermal-to-pump-electricity ratio [MWhth/MWhe]",
+            "E_pump,ann": "Annual auxiliary pump electricity [MWhe/year]",
+            "p_el": "Electricity price [EUR/MWh]",
+            "OPEX_pump": "Auxiliary pump electricity OPEX [EUR/year]",
+            "OPEX_ann": "Total annual OPEX [EUR/year]",
+        }
+        formula_steps = [
+            ("Convert installed thermal power", r"P_{\mathrm{HT,kW}}=1000\cdot P_{\mathrm{HT,MW}}"),
+            ("Calculate capital recovery factor", r"CRF=\frac{r(1+r)^n}{(1+r)^n-1}"),
+            ("Calculate well cost per well", r"C_{\mathrm{well}}=100000+1000d+0.3d^2"),
+            ("Calculate total well CAPEX", r"CAPEX_{\mathrm{wells}}=N_{\mathrm{wells}}\cdot C_{\mathrm{well}}"),
+            ("Calculate variable CAPEX", r"CAPEX_{\mathrm{var}}=c_{\mathrm{var}}\cdot P_{\mathrm{HT,kW}}"),
+            ("Calculate raw CAPEX", r"CAPEX_{\mathrm{raw}}=CAPEX_{\mathrm{wells}}+CAPEX_{\mathrm{base}}+CAPEX_{\mathrm{var}}"),
+            ("Add contingency", r"CAPEX_{\mathrm{cont}}=f_{\mathrm{cont}}\cdot CAPEX_{\mathrm{raw}}"),
+            ("Calculate total CAPEX", r"CAPEX_{\mathrm{HT}}=CAPEX_{\mathrm{raw}}+CAPEX_{\mathrm{cont}}"),
+            ("Calculate fixed and power-related OPEX", r"OPEX_{\mathrm{fix}}=OPEX_{\mathrm{base}}+c_{\mathrm{OPEX,kW}}\cdot P_{\mathrm{HT,kW}}"),
+            ("Calculate annual pump electricity", r"E_{\mathrm{pump,ann}}=\frac{E_{\mathrm{ch,th,ann}}+E_{\mathrm{dis,th,ann}}}{R_{\mathrm{pump}}}"),
+            ("Calculate pump electricity OPEX", r"OPEX_{\mathrm{pump}}=p_{\mathrm{el}}\cdot E_{\mathrm{pump,ann}}"),
+            ("Calculate annual OPEX", r"OPEX_{\mathrm{ann}}=OPEX_{\mathrm{fix}}+OPEX_{\mathrm{pump}}"),
+            ("Calculate annualized cost", r"C_{\mathrm{ann}}=CAPEX_{\mathrm{HT}}\cdot CRF+OPEX_{\mathrm{ann}}"),
+        ]
         size_rows = [
             _cost_row("HT-ATES doublets", "N_d", row.get("required_units"), "doublets", 0),
             _cost_row("Well depth", "d", row.get("well_depth_m"), "m", 1),
@@ -1295,14 +1446,17 @@ def technology_cost_sections(
             _cost_row("Annual pump electricity", "E_pump,ann", row.get("annual_pump_electricity_MWh"), "MWhe/year", 1),
         ]
         assumption_rows = [
-            _cost_row("WACC", "r", row.get("wacc"), "-", 3),
-            _cost_row("Lifetime", "n", row.get("lifetime_years"), "years", 0),
-            _cost_row("Capital recovery factor", "CRF", row.get("crf"), "-", 3),
-            _cost_row("Base CAPEX", "CAPEX_base", row.get("capex_base_eur"), "EUR", 0),
-            _cost_row("Variable CAPEX", "c_var", row.get("capex_variable_eur"), "EUR", 0),
-            _cost_row("Contingency", "CAPEX_cont", row.get("capex_contingency_eur"), "EUR", 0),
-            _cost_row("Electricity price", "p_el", row.get("electricity_price_eur_per_MWh"), "EUR/MWh", 0),
-            _cost_row("Thermal-to-pump electricity ratio", "R_pump", row.get("thermal_to_pump_electricity_ratio_MWhth_per_MWhe"), "MWhth/MWhe", 1),
+            _cost_row("Economic lifetime", "n_HT", row.get("lifetime_years"), "years", 0),
+            _cost_row("Number of wells", "N_w", row.get("n_wells"), "wells", 0),
+            _cost_row("Well CAPEX", "C_well", "100,000 + 1000d + 0.3d^2", "EUR/well", 0),
+            _cost_row("CAPEX base costs excluding wells", "C_base", row.get("capex_base_eur"), "EUR", 0),
+            _cost_row("CAPEX variable costs excluding wells", "c_var", 25.0, "EUR/kW", 0),
+            _cost_row("CAPEX contingency", "f_cont", float(row.get("capex_contingency_eur", 0.0)) / float(row.get("capex_raw_eur", 1.0)) * 100.0, "%", 0),
+            _cost_row("Annual OPEX base costs", "OPEX_base", 70_000.0, "EUR/year", 0),
+            _cost_row("Annual OPEX per unit power", "c_OPEX,P", 6.8, "EUR/kW/year", 1),
+            _cost_row("Pump thermal-to-electric ratio", "R_pump", row.get("thermal_to_pump_electricity_ratio_MWhth_per_MWhe"), "MWhth/MWhe", 0),
+            _cost_row("Electricity price for operations", "p_el", row.get("electricity_price_eur_per_MWh"), "EUR/MWh", 0),
+            _cost_row("Weighted average cost of capital", "r_HT", float(row.get("wacc", 0.0)) * 100.0, "%", 0),
         ]
         cost_rows = [
             _component_row("Total CAPEX", "CAPEX_HT", row.get("total_capex_eur"), "EUR", 0),
@@ -1326,6 +1480,47 @@ def technology_cost_sections(
             "OPEX_grid": "Annual grid tariff [EUR/year]",
             "p_el · E_grid,ch": "Purchased charging electricity cost [EUR/year]",
         }
+        all_terms = {
+            "C_ann": "Total annualized cost [EUR/year]",
+            "CAPEX_CB": "Total community battery CAPEX [EUR]",
+            "CRF": "Capital recovery factor [-]",
+            "r": "Weighted average cost of capital [-]",
+            "n": "Technical/economic lifetime [years]",
+            "E_bat": "Installed community-battery energy capacity [MWh]",
+            "P_bat": "Installed community-battery power capacity [MW]",
+            "N_base": "Number of 0.8 MWh / 0.2 MW base units [-]",
+            "N_mod": "Number of 0.1 MWh / 0.025 MW modules [-]",
+            "E_base": "Energy capacity per base unit [MWh]",
+            "P_base": "Power capacity per base unit [MW]",
+            "E_mod": "Energy capacity per module [MWh]",
+            "P_mod": "Power capacity per module [MW]",
+            "f_prem": "Modular integration premium [-]",
+            "CAPEX_base": "CAPEX per base unit [EUR/base unit]",
+            "CAPEX_grid": "Grid connection CAPEX per base unit [EUR/base unit]",
+            "CAPEX_mod": "CAPEX per add-on module [EUR/module]",
+            "OPEX_base": "Fixed OPEX per base unit [EUR/base unit/year]",
+            "OPEX_mod": "Fixed OPEX per add-on module [EUR/module/year]",
+            "OPEX_fix": "Battery fixed OPEX [EUR/year]",
+            "T_grid,base": "Annual grid tariff for one base-unit power block [EUR/year]",
+            "OPEX_grid": "Annual grid tariff [EUR/year]",
+            "E_grid,ch": "Annual grid electricity purchased for charging [MWh/year]",
+            "p_el": "Electricity price [EUR/MWh]",
+            "OPEX_el": "Charging electricity OPEX [EUR/year]",
+            "OPEX_ann": "Total annual OPEX [EUR/year]",
+        }
+        formula_steps = [
+            ("Calculate installed energy capacity", r"E_{\mathrm{bat}}=N_{\mathrm{base}}\cdot E_{\mathrm{base}}+N_{\mathrm{mod}}\cdot E_{\mathrm{mod}}"),
+            ("Calculate installed power capacity", r"P_{\mathrm{bat}}=N_{\mathrm{base}}\cdot P_{\mathrm{base}}+N_{\mathrm{mod}}\cdot P_{\mathrm{mod}}"),
+            ("Calculate capital recovery factor", r"CRF=\frac{r(1+r)^n}{(1+r)^n-1}"),
+            ("Calculate module CAPEX", r"CAPEX_{\mathrm{mod}}=(1+f_{\mathrm{prem}})\cdot CAPEX_{\mathrm{base}}\cdot \frac{E_{\mathrm{mod}}}{E_{\mathrm{base}}}"),
+            ("Calculate module fixed OPEX", r"OPEX_{\mathrm{mod}}=(1+f_{\mathrm{prem}})\cdot OPEX_{\mathrm{base}}\cdot \frac{E_{\mathrm{mod}}}{E_{\mathrm{base}}}"),
+            ("Calculate total CAPEX", r"CAPEX_{\mathrm{CB}}=N_{\mathrm{base}}(CAPEX_{\mathrm{base}}+CAPEX_{\mathrm{grid}})+N_{\mathrm{mod}}\cdot CAPEX_{\mathrm{mod}}"),
+            ("Calculate fixed OPEX", r"OPEX_{\mathrm{fix}}=N_{\mathrm{base}}\cdot OPEX_{\mathrm{base}}+N_{\mathrm{mod}}\cdot OPEX_{\mathrm{mod}}"),
+            ("Calculate grid tariff", r"OPEX_{\mathrm{grid}}=T_{\mathrm{grid,base}}\cdot \frac{P_{\mathrm{bat}}}{P_{\mathrm{base}}}"),
+            ("Calculate charging electricity OPEX", r"OPEX_{\mathrm{el}}=p_{\mathrm{el}}\cdot E_{\mathrm{grid,ch}}"),
+            ("Calculate annual OPEX", r"OPEX_{\mathrm{ann}}=OPEX_{\mathrm{fix}}+OPEX_{\mathrm{grid}}+OPEX_{\mathrm{el}}"),
+            ("Calculate annualized cost", r"C_{\mathrm{ann}}=CAPEX_{\mathrm{CB}}\cdot CRF+OPEX_{\mathrm{ann}}"),
+        ]
         size_rows = [
             _cost_row("Base units", "N_base", row.get("n_base_units"), "units", 0),
             _cost_row("Modules", "N_mod", row.get("n_modules"), "modules", 0),
@@ -1334,14 +1529,18 @@ def technology_cost_sections(
             _cost_row("Module energy capacity", "E_mod", row.get("module_energy_MWh"), "MWh/module", 1),
         ]
         assumption_rows = [
-            _cost_row("WACC", "r", row.get("wacc"), "-", 3),
-            _cost_row("Lifetime", "n", row.get("lifetime_years"), "years", 0),
-            _cost_row("Capital recovery factor", "CRF", row.get("crf"), "-", 3),
-            _cost_row("Module CAPEX", "CAPEX_mod", row.get("module_capex_eur"), "EUR/module", 0),
-            _cost_row("Module fixed OPEX", "OPEX_mod", row.get("module_opex_eur_per_year"), "EUR/module/year", 0),
-            _cost_row("Grid connection cost", "CAPEX_grid", row.get("grid_connection_cost_per_base_eur"), "EUR/base unit", 0),
-            _cost_row("Modular premium", "f_prem", row.get("modular_integration_premium"), "-", 2),
-            _cost_row("Electricity price", "p_el", row.get("electricity_price_eur_per_MWh"), "EUR/MWh", 0),
+            _cost_row("Base unit energy capacity", "E_base", row.get("base_energy_MWh"), "MWh", 1),
+            _cost_row("Base unit power capacity", "P_base", row.get("base_power_MW"), "MW", 1),
+            _cost_row("Modular increment energy capacity", "E_mod", row.get("module_energy_MWh"), "MWh", 1),
+            _cost_row("Modular increment power capacity", "P_mod", row.get("module_power_MW"), "MW", 3),
+            _cost_row("CAPEX per base unit", "C_base", 350_000.0, "EUR", 0),
+            _cost_row("Modular integration premium", "lambda_mod", row.get("modular_integration_premium"), "-", 2),
+            _cost_row("Annual OPEX per base unit", "OPEX_base", 8_600.0, "EUR/year", 0),
+            _cost_row("Economic lifetime", "n_CB", row.get("lifetime_years"), "years", 0),
+            _cost_row("One-time grid connection cost per base unit", "C_grid,base", row.get("grid_connection_cost_per_base_eur"), "EUR", 0),
+            _cost_row("Annual grid tariff per base unit", "OPEX_grid,base", 38_275.0, "EUR/year", 0),
+            _cost_row("Electricity price for grid charging", "p_el", row.get("electricity_price_eur_per_MWh"), "EUR/MWh", 0),
+            _cost_row("Weighted average cost of capital", "r_CB", float(row.get("wacc", 0.0)) * 100.0, "%", 0),
         ]
         cost_rows = [
             _component_row("Total CAPEX", "CAPEX_CB", row.get("total_capex_eur"), "EUR", 0),
@@ -1374,20 +1573,56 @@ def technology_cost_sections(
             "OPEX_agg": "Aggregator control OPEX [EUR/year]",
             "p_el · E_grid,ch": "Purchased charging electricity cost [EUR/year]",
         }
+        all_terms = {
+            "C_ann": "Total annualized cost [EUR/year]",
+            "CAPEX_HB": "Total installed home-battery CAPEX [EUR]",
+            "CRF": "Capital recovery factor [-]",
+            "r": "Weighted average cost of capital [-]",
+            "n": "Technical/economic lifetime [years]",
+            "N_bat": "Number of installed home batteries [-]",
+            "f_avail": "Aggregator-available capacity share [-]",
+            "E_unit": "Installed energy capacity per home battery [MWh]",
+            "P_unit": "Installed power capacity per home battery [MW]",
+            "E_avail": "Aggregator-available fleet energy capacity [MWh]",
+            "P_avail": "Aggregator-available fleet power capacity [MW]",
+            "CAPEX_unit": "Battery unit CAPEX [EUR/battery]",
+            "CAPEX_inst": "Installation cost [EUR/battery]",
+            "OPEX_fix,unit": "Fixed OPEX per installed battery [EUR/battery/year]",
+            "OPEX_agg,unit": "Aggregator control cost per installed battery [EUR/battery/year]",
+            "OPEX_fix": "Fixed annual battery OPEX [EUR/year]",
+            "OPEX_agg": "Aggregator control OPEX [EUR/year]",
+            "E_grid,ch": "Annual grid electricity purchased for charging [MWh/year]",
+            "p_el": "Electricity price [EUR/MWh]",
+            "OPEX_el": "Charging electricity OPEX [EUR/year]",
+            "OPEX_ann": "Total annual OPEX [EUR/year]",
+        }
+        formula_steps = [
+            ("Calculate aggregator-available energy capacity", r"E_{\mathrm{avail}}=f_{\mathrm{avail}}\cdot N_{\mathrm{bat}}\cdot E_{\mathrm{unit}}"),
+            ("Calculate aggregator-available power capacity", r"P_{\mathrm{avail}}=f_{\mathrm{avail}}\cdot N_{\mathrm{bat}}\cdot P_{\mathrm{unit}}"),
+            ("Calculate capital recovery factor", r"CRF=\frac{r(1+r)^n}{(1+r)^n-1}"),
+            ("Calculate total installed CAPEX", r"CAPEX_{\mathrm{HB}}=N_{\mathrm{bat}}\cdot (CAPEX_{\mathrm{unit}}+CAPEX_{\mathrm{inst}})"),
+            ("Calculate fixed OPEX", r"OPEX_{\mathrm{fix}}=N_{\mathrm{bat}}\cdot OPEX_{\mathrm{fix,unit}}"),
+            ("Calculate aggregator control OPEX", r"OPEX_{\mathrm{agg}}=N_{\mathrm{bat}}\cdot OPEX_{\mathrm{agg,unit}}"),
+            ("Calculate charging electricity OPEX", r"OPEX_{\mathrm{el}}=p_{\mathrm{el}}\cdot E_{\mathrm{grid,ch}}"),
+            ("Calculate annual OPEX", r"OPEX_{\mathrm{ann}}=OPEX_{\mathrm{fix}}+OPEX_{\mathrm{agg}}+OPEX_{\mathrm{el}}"),
+            ("Calculate annualized cost", r"C_{\mathrm{ann}}=CAPEX_{\mathrm{HB}}\cdot CRF+OPEX_{\mathrm{ann}}"),
+        ]
         size_rows = [
             _cost_row("Number of batteries", "N_bat", row.get("n_units"), "batteries", 0),
             _cost_row("Aggregator-available share", "f_avail", aggregator_share, "-", 2),
             _cost_row("Required size basis", "basis", row.get("sizing_basis"), "-", 0),
         ]
         assumption_rows = [
-            _cost_row("WACC", "r", row.get("wacc"), "-", 3),
-            _cost_row("Lifetime", "n", row.get("lifetime_years"), "years", 0),
-            _cost_row("Capital recovery factor", "CRF", row.get("crf"), "-", 3),
-            _cost_row("Battery CAPEX", "CAPEX_unit", row.get("battery_capex_per_unit_eur"), "EUR/battery", 0),
-            _cost_row("Installation cost", "CAPEX_inst", row.get("installation_cost_per_unit_eur"), "EUR/battery", 0),
-            _cost_row("Fixed OPEX", "OPEX_fix,unit", row.get("fixed_opex_per_unit_eur_per_year"), "EUR/battery/year", 0),
-            _cost_row("Aggregator control cost", "OPEX_agg,unit", row.get("aggregator_control_cost_per_unit_eur_per_year"), "EUR/battery/year", 0),
-            _cost_row("Electricity price", "p_el", row.get("electricity_price_eur_per_MWh"), "EUR/MWh", 0),
+            _cost_row("Energy capacity per unit", "E_hh", 5.0, "kWh", 0),
+            _cost_row("Power capacity per unit", "P_hh", 2.5, "kW", 1),
+            _cost_row("Economic lifetime", "n", row.get("lifetime_years"), "years", 0),
+            _cost_row("Battery investment cost per unit", "C_bat,hh", row.get("battery_capex_per_unit_eur"), "EUR", 0),
+            _cost_row("Installation and supporting hardware cost per unit", "C_inst,hh", row.get("installation_cost_per_unit_eur"), "EUR", 0),
+            _cost_row("Annual OPEX per unit", "OPEX_hh", row.get("fixed_opex_per_unit_eur_per_year"), "EUR/year", 0),
+            _cost_row("Investment cost per kWh", "c_hh", row.get("battery_capex_per_unit_eur") / 5.0, "EUR/kWh", 0),
+            _cost_row("Aggregator/control cost per unit", "C_agg,h", row.get("aggregator_control_cost_per_unit_eur_per_year"), "EUR/battery/year", 0),
+            _cost_row("Electricity price for operations", "p_el", row.get("electricity_price_eur_per_MWh"), "EUR/MWh", 0),
+            _cost_row("Weighted average cost of capital", "r", float(row.get("wacc", 0.0)) * 100.0, "%", 0),
         ]
         cost_rows = [
             _component_row("Total CAPEX", "CAPEX_HB", row.get("total_capex_eur"), "EUR", 0),
@@ -1406,7 +1641,9 @@ def technology_cost_sections(
     }
     return {
         "formula": formula,
+        "formula_steps": formula_steps,
         "terms": terms,
+        "all_terms": all_terms,
         "metrics": metrics,
         "size": pd.DataFrame(size_rows),
         "assumptions": pd.DataFrame(assumption_rows),
@@ -1431,10 +1668,163 @@ def economic_ranking_table(technology_results: pd.DataFrame) -> pd.DataFrame:
     return out.sort_values("Rank").reset_index(drop=True)
 
 
+def _as_float(value: Any, default: float = 0.0) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if pd.notna(number) else default
+
+
+def annualized_cost_breakdown(results_dir: Path) -> pd.DataFrame:
+    """Return annualized cost components for the three technology comparison."""
+    records = []
+
+    ht = read_csv_if_exists(results_dir / "htates_cost_summary.csv")
+    if ht is not None and not ht.empty:
+        row = ht.iloc[0]
+        electricity = _as_float(row.get("electricity_opex_eur_per_year"))
+        fixed = _as_float(row.get("annual_opex_eur_per_year")) - electricity
+        records.append(
+            {
+                "Technology": "HT-ATES",
+                "Annualized CAPEX": _as_float(row.get("annualized_capex_eur_per_year")),
+                "Fixed OPEX": fixed,
+                "Electricity OPEX": electricity,
+                "Total annualized cost": _as_float(row.get("total_annualized_cost_eur_per_year")),
+            }
+        )
+
+    home = read_csv_if_exists(results_dir / "home_battery_cost_summary.csv")
+    if home is not None and not home.empty:
+        row = home.iloc[0]
+        electricity = _as_float(row.get("electricity_opex_eur_per_year"))
+        fixed = _as_float(row.get("annual_opex_eur_per_year")) - electricity
+        records.append(
+            {
+                "Technology": "Aggregated home batteries",
+                "Annualized CAPEX": _as_float(row.get("annualized_capex_eur_per_year")),
+                "Fixed OPEX": fixed,
+                "Electricity OPEX": electricity,
+                "Total annualized cost": _as_float(row.get("total_annualized_cost_eur_per_year")),
+            }
+        )
+
+    community = read_csv_if_exists(results_dir / "community_battery_modular_cost_summary.csv")
+    if community is not None and not community.empty:
+        row = community.iloc[0]
+        electricity = _as_float(row.get("electricity_opex_eur_per_year"))
+        fixed = _as_float(row.get("annual_opex_eur_per_year")) - electricity
+        records.append(
+            {
+                "Technology": "Community battery",
+                "Annualized CAPEX": _as_float(row.get("annualized_capex_eur_per_year")),
+                "Fixed OPEX": fixed,
+                "Electricity OPEX": electricity,
+                "Total annualized cost": _as_float(row.get("total_annualized_cost_eur_per_year")),
+            }
+        )
+
+    df = pd.DataFrame(records)
+    if df.empty:
+        return df
+    order = ["HT-ATES", "Aggregated home batteries", "Community battery"]
+    df["Technology"] = pd.Categorical(df["Technology"], categories=order, ordered=True)
+    return df.sort_values("Technology").reset_index(drop=True)
+
+
+def make_annualized_cost_chart(cost_df: pd.DataFrame):
+    """Create an interactive stacked annualized-cost chart."""
+    import plotly.graph_objects as go
+
+    plot_df = cost_df.copy()
+    components = [
+        ("Annualized CAPEX", "#4A4A4A", ""),
+        ("Fixed OPEX", "#B8B8B8", "/"),
+        ("Electricity OPEX", "#F2F2F2", "."),
+    ]
+    fig = go.Figure()
+    for component, color, pattern in components:
+        values = plot_df[component] / 1000.0
+        fig.add_trace(
+            go.Bar(
+                x=plot_df["Technology"],
+                y=values,
+                name=component,
+                marker={
+                    "color": color,
+                    "line": {"color": "#555555", "width": 0.7},
+                    "pattern": {"shape": pattern},
+                },
+                text=[f"{value:.0f}" if value >= 8 else "" for value in values],
+                textposition="inside",
+                hovertemplate=(
+                    "<b>%{x}</b><br>"
+                    f"{component}: %{{y:,.1f}} kEUR/year"
+                    "<extra></extra>"
+                ),
+            )
+        )
+
+    totals = plot_df["Total annualized cost"] / 1000.0
+    fig.add_trace(
+        go.Scatter(
+            x=plot_df["Technology"],
+            y=totals * 1.025,
+            mode="text",
+            text=[f"{value:,.1f} kEUR/y" for value in totals],
+            textposition="top center",
+            showlegend=False,
+            hoverinfo="skip",
+        )
+    )
+    fig.update_layout(
+        title="Annualized cost by technology",
+        barmode="stack",
+        height=430,
+        margin={"l": 10, "r": 10, "t": 65, "b": 20},
+        yaxis_title="Annualized cost [kEUR/year]",
+        xaxis_title="",
+        legend={"orientation": "h", "y": 1.08, "x": 0.5, "xanchor": "center"},
+    )
+    fig.update_yaxes(range=[0, max(totals.max() * 1.18, 1)])
+    return fig
+
+
+def make_lcer_bar_chart(technology_results: pd.DataFrame):
+    """Create an interactive LCER ranking bar chart."""
+    import plotly.graph_objects as go
+
+    df = technology_results.copy()
+    df = df.sort_values(
+        "rank_by_lcer" if "rank_by_lcer" in df.columns else "lcer_eur_per_mwh"
+    )
+    fig = go.Figure(
+        go.Bar(
+            x=df["technology"],
+            y=df["lcer_eur_per_mwh"],
+            marker={"color": "#4A4A4A", "line": {"color": "#222222", "width": 0.7}},
+            text=[f"{value:,.0f} EUR/MWh" for value in df["lcer_eur_per_mwh"]],
+            textposition="outside",
+            hovertemplate="<b>%{x}</b><br>LCER: %{y:,.0f} EUR/MWh<extra></extra>",
+        )
+    )
+    fig.update_layout(
+        title="LCER by technology",
+        height=430,
+        margin={"l": 10, "r": 10, "t": 65, "b": 20},
+        yaxis_title="LCER [EUR/MWh]",
+        xaxis_title="",
+        showlegend=False,
+    )
+    fig.update_yaxes(range=[0, max(float(df["lcer_eur_per_mwh"].max()) * 1.18, 1)])
+    return fig
+
+
 def render_cost_analysis(results_dir: Path, technology_results: pd.DataFrame | None) -> None:
     """Render cost-breakdown and economic ranking tables."""
     st.header("5. Cost analysis")
-    breakdown_tab, ranking_tab = st.tabs(["Technology cost breakdown", "Economic ranking KPIs"])
+    ranking_tab, breakdown_tab = st.tabs(["Economic ranking KPIs", "Technology cost breakdown"])
     with breakdown_tab:
         technology = st.selectbox(
             "Technology",
@@ -1467,10 +1857,27 @@ def render_cost_analysis(results_dir: Path, technology_results: pd.DataFrame | N
         st.markdown("**Annualized cost formula**")
         st.latex(sections["formula"])
         with st.expander("Formula terms"):
+            term_view = st.radio(
+                "Term scope",
+                ["Annualized cost only", "All formula terms"],
+                horizontal=True,
+                label_visibility="collapsed",
+                key=f"formula-term-scope-{technology}",
+            )
+            selected_terms = (
+                sections["terms"]
+                if term_view == "Annualized cost only"
+                else sections["all_terms"]
+            )
             terms_df = pd.DataFrame(
-                [{"Symbol": symbol, "Meaning": meaning} for symbol, meaning in sections["terms"].items()]
+                [{"Symbol": symbol, "Meaning": meaning} for symbol, meaning in selected_terms.items()]
             )
             _render_cost_table(terms_df)
+        with st.expander("Calculation steps to annualized cost"):
+            st.caption(
+                "Chronological formula chain used to move from sizing and cost inputs to total annualized cost."
+            )
+            _render_formula_chain(sections["formula_steps"])
 
         st.markdown("**Technology size**")
         _render_cost_table(sections["size"])
@@ -1481,7 +1888,7 @@ def render_cost_analysis(results_dir: Path, technology_results: pd.DataFrame | N
             _render_cost_table(sections["assumptions"])
         with table_cols[1]:
             st.markdown("**Calculated cost breakdown**")
-            _render_cost_table(sections["costs"])
+            _render_cost_table(sections["costs"], table_kind="breakdown")
 
     with ranking_tab:
         if technology_results is None or technology_results.empty:
@@ -1501,14 +1908,51 @@ def render_cost_analysis(results_dir: Path, technology_results: pd.DataFrame | N
             use_container_width=True,
             hide_index=True,
         )
+        st.markdown("**Interactive KPI visualisation**")
+        chart_view = st.radio(
+            "KPI visualisation",
+            ["Annualized cost breakdown", "LCER bar chart"],
+            horizontal=True,
+            label_visibility="collapsed",
+            key="economic-ranking-kpi-chart-view",
+        )
+        if chart_view == "Annualized cost breakdown":
+            cost_breakdown = annualized_cost_breakdown(results_dir)
+            if cost_breakdown.empty:
+                st.warning("Cost breakdown files are missing, so the annualized-cost chart cannot be shown.")
+            else:
+                st.plotly_chart(
+                    make_annualized_cost_chart(cost_breakdown),
+                    use_container_width=True,
+                    theme="streamlit",
+                )
+                st.caption(
+                    "Component values are shown inside bars where space permits; totals are shown above bars."
+                )
+        else:
+            st.plotly_chart(
+                make_lcer_bar_chart(technology_results),
+                use_container_width=True,
+                theme="streamlit",
+            )
 
 
 def show_dataframe(df: pd.DataFrame, use_container_width: bool = True) -> None:
-    numeric_formats = {
-        col: "{:,.1f}"
-        for col in df.columns
-        if pd.api.types.is_numeric_dtype(df[col])
-    }
+    numeric_formats: dict[str, str] = {}
+    for col in df.columns:
+        if not pd.api.types.is_numeric_dtype(df[col]):
+            continue
+        col_key = str(col).casefold()
+        if "percentile" in col_key:
+            numeric_formats[col] = "{:,.2f}"
+        elif "share" in col_key:
+            numeric_formats[col] = "{:,.3f}"
+        elif col_key.endswith("_mw") or "limit_mw" in col_key:
+            numeric_formats[col] = "{:,.3f}"
+        elif "hours" in col_key:
+            numeric_formats[col] = "{:,.0f}"
+        else:
+            numeric_formats[col] = "{:,.1f}"
     st.dataframe(
         df.style.format(numeric_formats),
         use_container_width=use_container_width,
@@ -1868,7 +2312,7 @@ def show_figures(area_code: str, figures_dir: Path, results_dir: Path | None = N
                         )
 
 
-def download_button_for_file(path: Path) -> None:
+def download_button_for_file(path: Path, key_prefix: str = "download") -> None:
     if not path.exists() or path.is_dir():
         return
     st.download_button(
@@ -1876,44 +2320,693 @@ def download_button_for_file(path: Path) -> None:
         data=path.read_bytes(),
         file_name=path.name,
         mime="text/csv" if path.suffix.lower() == ".csv" else "application/octet-stream",
-        key=f"download-{path.name}",
+        key=f"{key_prefix}-{path.name}",
     )
 
 
-def show_downloads(mode: str, results_dir: Path) -> None:
+def sensitivity_result_paths(results_dir: Path, kind: str) -> list[Path]:
+    return [results_dir / name for name in SENSITIVITY_RESULT_FILES[kind]]
+
+
+def has_sensitivity_outputs(results_dir: Path, kind: str) -> bool:
+    return all(path.exists() for path in sensitivity_result_paths(results_dir, kind))
+
+
+def sensitivity_figures_dir(figures_dir: Path, kind: str) -> Path:
+    return figures_dir / f"{kind}_sensitivity"
+
+
+def show_sensitivity_downloads(results_dir: Path, kind: str) -> None:
+    existing = [path for path in sensitivity_result_paths(results_dir, kind) if path.exists()]
+    if not existing:
+        st.info("No downloadable files for this sensitivity analysis yet.")
+        return
+    for path in existing:
+        download_button_for_file(path, key_prefix=f"download-{kind}")
+
+
+def show_downloads(results_dir: Path) -> None:
     wanted = [
         results_dir / "base_case_summary.csv",
         results_dir / "technology_results.csv",
         results_dir / "baseline_exceedance.csv",
         results_dir / "run_summary.json",
     ]
-    if mode == "all":
-        wanted.extend(
-            [
-                results_dir / "economic_sensitivity_results.csv",
-                results_dir / "economic_sensitivity_summary.csv",
-                results_dir / "technical_sensitivity_results.csv",
-                results_dir / "technical_sensitivity_summary.csv",
-            ]
-        )
+    for filenames in SENSITIVITY_RESULT_FILES.values():
+        wanted.extend(results_dir / name for name in filenames)
     existing = [path for path in wanted if path.exists()]
     if not existing:
         st.info("No downloadable outputs found yet.")
         return
     for path in existing:
-        download_button_for_file(path)
+        download_button_for_file(path, key_prefix="download-all")
 
 
-def run_pipeline_from_app(area_code: str, mode: str, with_plots: bool) -> tuple[dict[str, Any], str]:
+def run_pipeline_from_app(
+    area_code: str,
+    mode: str,
+    with_plots: bool,
+    pv_profile_year: int | None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+) -> tuple[dict[str, Any], str]:
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
         summary = run_mode(
             mode=mode,
-            output_dir=scenario_output_dir(area_code),
+            output_dir=scenario_output_dir(area_code, pv_profile_year),
             no_plots=not with_plots,
             area_code=area_code,
+            pv_profile_year=pv_profile_year,
+            progress_callback=progress_callback,
         )
     return summary, buffer.getvalue()
+
+
+def run_sensitivity_from_app(
+    area_code: str,
+    area_type: str | None,
+    mode: str,
+    mode_label: str,
+    pv_profile_year: int | None,
+    pv_profile_label: str,
+) -> bool:
+    """Run one sensitivity mode from Streamlit and update session state."""
+    status = st.status(f"Running {mode_label}...", expanded=True)
+    progress_bar = st.progress(0)
+    progress_text = st.empty()
+
+    def update_progress(completed: int, total: int, message: str) -> None:
+        if total <= 0:
+            fraction = 0.0
+        else:
+            fraction = max(0.0, min(1.0, float(completed) / float(total)))
+        progress_bar.progress(fraction)
+        progress_text.caption(f"{fraction * 100:,.0f}% - {message}")
+
+    update_progress(0, 1, f"Starting {mode_label}")
+    try:
+        with st.spinner("This may take several minutes. Existing base-case outputs are reused where possible."):
+            summary, log = run_pipeline_from_app(
+                area_code,
+                mode,
+                with_plots=False,
+                pv_profile_year=pv_profile_year,
+                progress_callback=update_progress,
+            )
+        st.session_state["last_area_code"] = area_code
+        st.session_state["last_area_type"] = area_type
+        st.session_state["last_pv_profile_year"] = pv_profile_year
+        st.session_state["last_mode"] = mode
+        st.session_state["last_run_summary"] = summary
+        st.session_state["last_log"] = log
+        status.update(label=f"{mode_label.capitalize()} completed", state="complete", expanded=False)
+        progress_bar.progress(1.0)
+        progress_text.caption(f"100% - Finished {mode_label}")
+        st.success(
+            f"Finished {mode_label} for {area_code} using {pv_profile_label}. "
+            f"Outputs saved to {scenario_output_dir(area_code, pv_profile_year)}."
+        )
+        return True
+    except Exception as exc:
+        status.update(label=f"{mode_label.capitalize()} failed", state="error", expanded=True)
+        progress_text.caption(f"Stopped while running {mode_label}.")
+        st.error(str(exc))
+        return False
+
+
+def show_sensitivity_figures(figures_dir: Path, kind: str) -> None:
+    fig_dir = sensitivity_figures_dir(figures_dir, kind)
+    figures = sorted(
+        [
+            path
+            for pattern in ("*.png", "*.jpg", "*.jpeg")
+            for path in fig_dir.glob(pattern)
+        ],
+        key=lambda path: path.name,
+    )
+    if not figures:
+        st.info(
+            f"No separate {kind} sensitivity figures found yet. "
+            "The numerical tables below can still be used for interpretation."
+        )
+        return
+    st.markdown("**Figures**")
+    for left, right in zip(figures[0::2], figures[1::2] + [None]):
+        cols = st.columns(2)
+        cols[0].image(left, caption=left.stem.replace("_", " ").title(), use_container_width=True)
+        if right is not None:
+            cols[1].image(right, caption=right.stem.replace("_", " ").title(), use_container_width=True)
+
+
+ECONOMIC_SENSITIVITY_LABELS = {
+    "aggregator_control_cost_eur_per_unit_year": "Aggregator/control cost",
+    "average_well_depth_m": "Average well depth",
+    "battery_capex_multiplier": "Battery CAPEX multiplier",
+    "electricity_price_eur_per_mwh": "Electricity price",
+    "fixed_opex_multiplier": "Fixed OPEX multiplier",
+    "fixed_opex_per_unit_eur_per_year": "Fixed OPEX per battery",
+    "grid_tariff_multiplier": "Grid tariff multiplier",
+    "lifetime_years": "Lifetime",
+    "modular_integration_premium": "Modular integration premium",
+    "thermal_to_pump_electricity_ratio": "Pump electricity ratio",
+    "total_capex_multiplier": "Total CAPEX multiplier",
+    "unit_capex_eur": "Unit CAPEX",
+    "wacc": "WACC",
+}
+
+
+ECONOMIC_SENSITIVITY_STYLE = {
+    "Total CAPEX multiplier": {"color": "#222222", "dash": "solid", "symbol": "circle"},
+    "Battery CAPEX multiplier": {"color": "#222222", "dash": "solid", "symbol": "circle"},
+    "Unit CAPEX": {"color": "#222222", "dash": "solid", "symbol": "circle"},
+    "WACC": {"color": "#555555", "dash": "dash", "symbol": "square"},
+    "Lifetime": {"color": "#888888", "dash": "dashdot", "symbol": "triangle-up"},
+    "Fixed OPEX multiplier": {"color": "#2F5F64", "dash": "solid", "symbol": "triangle-down"},
+    "Fixed OPEX per battery": {"color": "#2F5F64", "dash": "solid", "symbol": "triangle-down"},
+    "Electricity price": {"color": "#6D8299", "dash": "dash", "symbol": "cross"},
+    "Average well depth": {"color": "#8B6F47", "dash": "dot", "symbol": "diamond"},
+    "Pump electricity ratio": {"color": "#9A8C7A", "dash": "dashdot", "symbol": "star"},
+    "Grid tariff multiplier": {"color": "#9A8C7A", "dash": "dot", "symbol": "diamond"},
+    "Modular integration premium": {"color": "#9A8C7A", "dash": "dot", "symbol": "star"},
+    "Aggregator/control cost": {"color": "#9A8C7A", "dash": "dot", "symbol": "diamond"},
+}
+
+
+def _economic_base_parameter_value(group: pd.DataFrame) -> float:
+    """Find the parameter value closest to the base-case LCER in a sensitivity group."""
+    ordered = group.dropna(subset=["parameter_value", "lcer_eur_per_mwh"]).copy()
+    if ordered.empty:
+        return float("nan")
+    tech_median = ordered["lcer_eur_per_mwh"].median()
+    idx = (ordered["lcer_eur_per_mwh"] - tech_median).abs().idxmin()
+    return float(ordered.loc[idx, "parameter_value"])
+
+
+def prepare_economic_spider_data(results_df: pd.DataFrame, technology: str) -> pd.DataFrame:
+    """Prepare relative x-values and readable labels for one technology."""
+    df = results_df[results_df["technology"].astype(str) == technology].copy()
+    if df.empty:
+        return df
+    df["parameter_value"] = pd.to_numeric(df["parameter_value"], errors="coerce")
+    df["lcer_eur_per_mwh"] = pd.to_numeric(df["lcer_eur_per_mwh"], errors="coerce")
+    df = df.dropna(subset=["parameter_value", "lcer_eur_per_mwh"])
+    base_values = {
+        parameter: _economic_base_parameter_value(group)
+        for parameter, group in df.groupby("parameter")
+    }
+    df["base_parameter_value"] = df["parameter"].map(base_values)
+    df["relative_value"] = df["parameter_value"] / df["base_parameter_value"]
+    df = df[df["relative_value"].replace([float("inf"), -float("inf")], pd.NA).notna()]
+    df["parameter_label"] = df["parameter"].map(ECONOMIC_SENSITIVITY_LABELS).fillna(
+        df["parameter"].astype(str).str.replace("_", " ").str.title()
+    )
+    return df.sort_values(["parameter_label", "relative_value"])
+
+
+def make_economic_spider_chart(results_df: pd.DataFrame, technology: str):
+    """Create an interactive LCER spider chart for one technology."""
+    import plotly.graph_objects as go
+
+    df = prepare_economic_spider_data(results_df, technology)
+    fig = go.Figure()
+    if df.empty:
+        fig.update_layout(title=f"Economic sensitivity of LCER - {technology}")
+        return fig
+
+    base_lcer = float(df.loc[(df["relative_value"] - 1.0).abs().idxmin(), "lcer_eur_per_mwh"])
+    for parameter_label, group in df.groupby("parameter_label", sort=True):
+        style = ECONOMIC_SENSITIVITY_STYLE.get(
+            parameter_label,
+            {"color": "#666666", "dash": "solid", "symbol": "circle"},
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=group["relative_value"],
+                y=group["lcer_eur_per_mwh"],
+                mode="lines+markers",
+                name=parameter_label,
+                line={"color": style["color"], "dash": style["dash"], "width": 2},
+                marker={"symbol": style["symbol"], "size": 7},
+                hovertemplate=(
+                    "<b>%{fullData.name}</b><br>"
+                    "Relative value: %{x:.2f}<br>"
+                    "LCER: %{y:,.0f} EUR/MWh<extra></extra>"
+                ),
+            )
+        )
+
+    fig.add_vline(x=1.0, line_width=1, line_dash="dot", line_color="rgba(160,160,160,0.75)")
+    fig.add_hline(y=base_lcer, line_width=1, line_dash="dot", line_color="rgba(160,160,160,0.45)")
+    fig.add_annotation(
+        x=0.02,
+        y=base_lcer,
+        xref="paper",
+        yref="y",
+        text=f"Base LCER: {base_lcer:,.0f} EUR/MWh",
+        showarrow=False,
+        xanchor="left",
+        yanchor="bottom",
+        font={"size": 10},
+    )
+    fig.update_layout(
+        title=f"Economic sensitivity of LCER - {technology}",
+        height=430,
+        margin={"l": 10, "r": 10, "t": 55, "b": 20},
+        xaxis_title="Parameter value relative to base case",
+        yaxis_title="LCER [EUR/MWh]",
+        legend={"orientation": "h", "y": -0.28, "x": 0.5, "xanchor": "center", "font": {"size": 10}},
+    )
+    fig.update_xaxes(range=[0, max(2.55, float(df["relative_value"].max()) * 1.08)])
+    return fig
+
+
+def render_economic_sensitivity_spiders(results_dir: Path) -> None:
+    results_path = results_dir / "economic_sensitivity_results.csv"
+    results_df = read_csv_if_exists(results_path)
+    if results_df is None or results_df.empty:
+        st.warning("Economic sensitivity results are missing. Run economic sensitivity to create the LCER spider charts.")
+        return
+
+    inconsistent = []
+    for technology in ["HT-ATES", "Community battery", "Aggregated home batteries"]:
+        prepared = prepare_economic_spider_data(results_df, technology)
+        base_points = prepared[(prepared["relative_value"] - 1.0).abs() < 1e-6]
+        if not base_points.empty and (base_points["lcer_eur_per_mwh"].max() - base_points["lcer_eur_per_mwh"].min()) > 1.0:
+            inconsistent.append(technology)
+    if inconsistent:
+        st.warning(
+            "The existing economic sensitivity CSV has inconsistent base-case LCER points for "
+            f"{', '.join(inconsistent)}. Rerun economic sensitivity to regenerate it with the corrected OPEX handling."
+        )
+
+    st.markdown("**LCER spider charts**")
+    st.caption(
+        "Each line varies one economic parameter while keeping the technical sizing and dispatch fixed. "
+        "The x-axis is relative to the base-case parameter value; the y-axis is LCER."
+    )
+    technologies = ["HT-ATES", "Community battery", "Aggregated home batteries"]
+    cols = st.columns(3)
+    for col, technology in zip(cols, technologies):
+        with col:
+            st.plotly_chart(
+                make_economic_spider_chart(results_df, technology),
+                use_container_width=True,
+                theme="streamlit",
+            )
+
+
+TECHNICAL_GENERAL_PARAMETERS = [
+    "exceedance_reference_percentile",
+    "pv_generation_multiplier",
+]
+
+TECHNICAL_SPECIFIC_PARAMETERS = [
+    "home_battery_aggregator_available_fraction",
+    "community_battery_max_modules_per_base_unit",
+    "reference_heat_pump_cop",
+    "charging_heat_pump_cop",
+]
+
+TECHNICAL_PARAMETER_TITLES = {
+    "exceedance_reference_percentile": "A. Exceedance reference percentile",
+    "pv_generation_multiplier": "B. PV generation multiplier",
+    "home_battery_aggregator_available_fraction": "A. Home-battery availability",
+    "community_battery_max_modules_per_base_unit": "B. Community-battery modularity",
+    "reference_heat_pump_cop": "C. Reference heat-pump COP",
+    "charging_heat_pump_cop": "D. Charging heat-pump COP",
+}
+
+TECHNICAL_PARAMETER_AXIS_TITLES = {
+    "exceedance_reference_percentile": "Reference percentile",
+    "pv_generation_multiplier": "PV multiplier",
+    "home_battery_aggregator_available_fraction": "Available share",
+    "community_battery_max_modules_per_base_unit": "Maximum modules per base unit",
+    "reference_heat_pump_cop": "COP_ref",
+    "charging_heat_pump_cop": "COP_ch",
+}
+
+TECHNICAL_TECH_COLORS = {
+    "HT-ATES": "#4A4A4A",
+    "Community battery": "#858585",
+    "Aggregated home batteries": "#B8B8B8",
+}
+
+
+def _technical_scenario_label(parameter: str, value: Any) -> str:
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if parameter == "exceedance_reference_percentile":
+        return f"P{numeric * 100:g}"
+    if parameter == "pv_generation_multiplier":
+        return f"PV x {numeric:.2f}"
+    if parameter == "home_battery_aggregator_available_fraction":
+        return f"Available share {numeric * 100:.0f}%"
+    if parameter == "community_battery_max_modules_per_base_unit":
+        return f"Mmax {int(round(numeric))}"
+    if parameter == "reference_heat_pump_cop":
+        return f"COP_ref {numeric:g}"
+    if parameter == "charging_heat_pump_cop":
+        return f"COP_ch {numeric:g}"
+    return f"{numeric:g}"
+
+
+def _load_technical_sensitivity_group(results_dir: Path, group: str) -> pd.DataFrame | None:
+    """Load split technical sensitivity results, falling back to the older combined CSV."""
+    if group == "general":
+        preferred = results_dir / "technical_sensitivity_general_results.csv"
+        parameters = TECHNICAL_GENERAL_PARAMETERS
+    elif group == "technology-specific":
+        preferred = results_dir / "technical_sensitivity_technology_specific_results.csv"
+        parameters = TECHNICAL_SPECIFIC_PARAMETERS
+    else:
+        preferred = results_dir / "technical_sensitivity_results.csv"
+        parameters = TECHNICAL_GENERAL_PARAMETERS + TECHNICAL_SPECIFIC_PARAMETERS
+
+    df = read_csv_if_exists(preferred)
+    if df is not None and not df.empty:
+        return df
+
+    fallback = read_csv_if_exists(results_dir / "technical_sensitivity_results.csv")
+    if fallback is None or fallback.empty or "parameter" not in fallback.columns:
+        return None
+    return fallback[fallback["parameter"].isin(parameters)].copy()
+
+
+def _prepare_technical_plot_data(df: pd.DataFrame, parameters: list[str]) -> pd.DataFrame:
+    out = df[df["parameter"].isin(parameters)].copy()
+    if out.empty:
+        return out
+    out["parameter_value"] = pd.to_numeric(out["parameter_value"], errors="coerce")
+    out["lcer_eur_per_mwh"] = pd.to_numeric(out["lcer_eur_per_mwh"], errors="coerce")
+    out["annualized_cost_kEUR_per_year"] = (
+        pd.to_numeric(out["total_annualized_cost_eur_per_year"], errors="coerce") / 1000.0
+    )
+    out["scenario_label"] = [
+        _technical_scenario_label(parameter, value)
+        for parameter, value in zip(out["parameter"], out["parameter_value"])
+    ]
+    return out.dropna(subset=["parameter_value"])
+
+
+def _add_grouped_bar_trace(fig: Any, data: pd.DataFrame, y_column: str, row: int, col: int) -> None:
+    import plotly.graph_objects as go
+
+    for technology in ["HT-ATES", "Community battery", "Aggregated home batteries"]:
+        subset = data[data["technology"] == technology]
+        if subset.empty:
+            continue
+        subset = subset.sort_values("parameter_value")
+        fig.add_trace(
+            go.Bar(
+                x=subset["scenario_label"],
+                y=subset[y_column],
+                name=technology,
+                marker_color=TECHNICAL_TECH_COLORS.get(technology, "#777777"),
+                marker_line={"color": "#333333", "width": 0.8},
+                hovertemplate=(
+                    "<b>%{fullData.name}</b><br>"
+                    "%{x}<br>"
+                    "%{y:,.1f}<extra></extra>"
+                ),
+                showlegend=(row == 1 and col == 1),
+            ),
+            row=row,
+            col=col,
+        )
+
+
+def make_technical_general_bar_chart(df: pd.DataFrame, metric: str):
+    from plotly.subplots import make_subplots
+
+    y_column = "lcer_eur_per_mwh" if metric == "LCER" else "annualized_cost_kEUR_per_year"
+    y_title = "LCER [EUR/MWh]" if metric == "LCER" else "Annualized cost [kEUR/year]"
+    data = _prepare_technical_plot_data(df, TECHNICAL_GENERAL_PARAMETERS)
+    fig = make_subplots(
+        rows=1,
+        cols=2,
+        subplot_titles=[TECHNICAL_PARAMETER_TITLES[p] for p in TECHNICAL_GENERAL_PARAMETERS],
+        horizontal_spacing=0.09,
+    )
+    for idx, parameter in enumerate(TECHNICAL_GENERAL_PARAMETERS, start=1):
+        _add_grouped_bar_trace(fig, data[data["parameter"] == parameter], y_column, 1, idx)
+        fig.update_xaxes(title_text=TECHNICAL_PARAMETER_AXIS_TITLES[parameter], row=1, col=idx)
+    fig.update_yaxes(title_text=y_title, row=1, col=1)
+    fig.update_yaxes(title_text=y_title, row=1, col=2)
+    fig.update_layout(
+        barmode="group",
+        height=430,
+        margin={"l": 10, "r": 10, "t": 70, "b": 30},
+        legend={"orientation": "h", "y": 1.16, "x": 0.5, "xanchor": "center"},
+    )
+    return fig
+
+
+def _tech_specific_subset(df: pd.DataFrame, parameter: str) -> pd.DataFrame:
+    data = df[df["parameter"] == parameter].copy()
+    if parameter == "home_battery_aggregator_available_fraction":
+        data = data[data["technology"] == "Aggregated home batteries"]
+    elif parameter == "community_battery_max_modules_per_base_unit":
+        data = data[data["technology"] == "Community battery"]
+    elif parameter in {"reference_heat_pump_cop", "charging_heat_pump_cop"}:
+        data = data[data["technology"] == "HT-ATES"]
+    return data.sort_values("parameter_value")
+
+
+def _specific_bar_text(data: pd.DataFrame, parameter: str) -> list[str]:
+    if parameter == "home_battery_aggregator_available_fraction" and "required_units" in data.columns:
+        return [f"{int(float(v))} units" if pd.notna(v) else "" for v in data["required_units"]]
+    if parameter == "community_battery_max_modules_per_base_unit" and "required_units" in data.columns:
+        return [str(v) if pd.notna(v) else "" for v in data["required_units"]]
+    return ["" for _ in range(len(data))]
+
+
+def make_technical_specific_bar_chart(df: pd.DataFrame):
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    data = _prepare_technical_plot_data(df, TECHNICAL_SPECIFIC_PARAMETERS)
+    fig = make_subplots(
+        rows=2,
+        cols=2,
+        subplot_titles=[TECHNICAL_PARAMETER_TITLES[p] for p in TECHNICAL_SPECIFIC_PARAMETERS],
+        horizontal_spacing=0.12,
+        vertical_spacing=0.18,
+    )
+    positions = [(1, 1), (1, 2), (2, 1), (2, 2)]
+    for parameter, (row, col) in zip(TECHNICAL_SPECIFIC_PARAMETERS, positions):
+        subset = _tech_specific_subset(data, parameter)
+        if subset.empty:
+            continue
+        technology = str(subset["technology"].iloc[0])
+        fig.add_trace(
+            go.Bar(
+                x=subset["scenario_label"],
+                y=subset["lcer_eur_per_mwh"],
+                text=_specific_bar_text(subset, parameter),
+                textposition="outside",
+                name=technology,
+                marker_color=TECHNICAL_TECH_COLORS.get(technology, "#777777"),
+                marker_line={"color": "#333333", "width": 0.8},
+                hovertemplate="<b>%{x}</b><br>LCER: %{y:,.0f} EUR/MWh<extra></extra>",
+                showlegend=False,
+            ),
+            row=row,
+            col=col,
+        )
+        fig.update_xaxes(title_text=TECHNICAL_PARAMETER_AXIS_TITLES[parameter], row=row, col=col)
+        fig.update_yaxes(title_text="LCER [EUR/MWh]", row=row, col=col)
+    fig.update_layout(
+        height=720,
+        margin={"l": 10, "r": 10, "t": 70, "b": 30},
+    )
+    return fig
+
+
+def render_technical_general_sensitivity(results_dir: Path) -> None:
+    df = _load_technical_sensitivity_group(results_dir, "general")
+    if df is None or df.empty:
+        st.warning("General technical sensitivity results are missing. Run the general sensitivity to create the charts.")
+        return
+    metric = st.radio(
+        "Show",
+        ["LCER", "Annualized cost"],
+        horizontal=True,
+        key="technical-general-metric",
+        help="LCER matches the main technical sensitivity figure; annualized cost is the supporting cost view.",
+    )
+    st.plotly_chart(
+        make_technical_general_bar_chart(df, metric),
+        use_container_width=True,
+        theme="streamlit",
+    )
+
+
+def render_technical_specific_sensitivity(results_dir: Path) -> None:
+    df = _load_technical_sensitivity_group(results_dir, "technology-specific")
+    if df is None or df.empty:
+        st.warning(
+            "Technology-specific technical sensitivity results are missing. "
+            "Run the technology-specific sensitivity to create the chart."
+        )
+        return
+    st.plotly_chart(
+        make_technical_specific_bar_chart(df),
+        use_container_width=True,
+        theme="streamlit",
+    )
+
+
+def show_sensitivity_tables(results_dir: Path, kind: str) -> None:
+    results_path, summary_path = sensitivity_result_paths(results_dir, kind)
+    summary_df = read_csv_if_exists(summary_path)
+    results_df = read_csv_if_exists(results_path)
+    if (results_df is None or results_df.empty) and kind == "technical_general":
+        results_df = _load_technical_sensitivity_group(results_dir, "general")
+    if (results_df is None or results_df.empty) and kind == "technical_specific":
+        results_df = _load_technical_sensitivity_group(results_dir, "technology-specific")
+    if (summary_df is None or summary_df.empty) and results_df is not None and not results_df.empty:
+        summary_df = (
+            results_df.groupby(["sensitivity", "parameter", "technology"], as_index=False)
+            .agg(
+                min_lcer_eur_per_mwh=("lcer_eur_per_mwh", "min"),
+                max_lcer_eur_per_mwh=("lcer_eur_per_mwh", "max"),
+                min_annualized_cost_kEUR_per_year=(
+                    "total_annualized_cost_eur_per_year",
+                    lambda x: float(pd.to_numeric(x, errors="coerce").min()) / 1000.0,
+                ),
+                max_annualized_cost_kEUR_per_year=(
+                    "total_annualized_cost_eur_per_year",
+                    lambda x: float(pd.to_numeric(x, errors="coerce").max()) / 1000.0,
+                ),
+            )
+        )
+
+    if summary_df is None or summary_df.empty:
+        st.warning(f"{kind.capitalize()} sensitivity summary is missing.")
+    else:
+        st.markdown("**Summary table**")
+        show_dataframe(summary_df)
+
+    if results_df is None or results_df.empty:
+        st.warning(f"{kind.capitalize()} sensitivity detailed results are missing.")
+    else:
+        with st.expander("Detailed sensitivity results"):
+            show_dataframe(results_df)
+
+
+def render_sensitivity_analysis(
+    area_code: str,
+    area_type: str | None,
+    results_dir: Path,
+    figures_dir: Path,
+    selected_pv_profile_year: int | None,
+    selected_pv_profile_label: str,
+    disabled: bool,
+) -> None:
+    """Render separated economic and technical sensitivity controls and outputs."""
+    st.header("6. Sensitivity analysis")
+    st.write(
+        "Run economic and technical sensitivities separately. Economic sensitivity "
+        "varies cost assumptions only; technical sensitivity reruns sizing and dispatch "
+        "for technical target and availability changes."
+    )
+
+    run_both = st.button(
+        "Run both sensitivity analyses",
+        disabled=disabled,
+        help="Explicitly runs economic and technical sensitivity analyses.",
+    )
+    if run_both and area_code:
+        run_sensitivity_from_app(
+            area_code,
+            area_type,
+            "all",
+            "both sensitivity analyses",
+            selected_pv_profile_year,
+            selected_pv_profile_label,
+        )
+
+    econ_tab, tech_tab = st.tabs(["Economic sensitivity", "Technical sensitivity"])
+    with econ_tab:
+        st.markdown(
+            "Cost-parameter sensitivity keeps the base-case technology sizing and "
+            "dispatch fixed, then recalculates annualized cost and LCER for changed "
+            "economic assumptions."
+        )
+        if st.button(
+            "Run economic sensitivity",
+            disabled=disabled,
+            key="run-economic-sensitivity",
+        ) and area_code:
+            run_sensitivity_from_app(
+                area_code,
+                area_type,
+                "economic-sensitivity",
+                "economic sensitivity",
+                selected_pv_profile_year,
+                selected_pv_profile_label,
+            )
+        render_economic_sensitivity_spiders(results_dir)
+        with st.expander("Economic sensitivity tables"):
+            show_sensitivity_tables(results_dir, "economic")
+        with st.expander("Download economic sensitivity outputs"):
+            show_sensitivity_downloads(results_dir, "economic")
+
+    with tech_tab:
+        st.markdown(
+            "Technical sensitivity reruns sizing, dispatch, costs and LCER. "
+            "The general sensitivities change the exceedance reference and PV profile; "
+            "the technology-specific sensitivities change availability, modularity and HT-ATES COP assumptions."
+        )
+        general_col, specific_col = st.columns(2)
+        with general_col:
+            st.markdown("**General target and PV sensitivities**")
+            st.caption("Runs exceedance reference percentile and PV generation multiplier scenarios.")
+            if st.button(
+                "Run general technical sensitivity",
+                disabled=disabled,
+                key="run-technical-general-sensitivity",
+            ) and area_code:
+                run_sensitivity_from_app(
+                    area_code,
+                    area_type,
+                    "technical-sensitivity-general",
+                    "general technical sensitivity",
+                    selected_pv_profile_year,
+                    selected_pv_profile_label,
+                )
+        with specific_col:
+            st.markdown("**Technology-specific sensitivities**")
+            st.caption("Runs home-battery availability, community-battery modularity and HT-ATES COP scenarios.")
+            if st.button(
+                "Run technology-specific sensitivity",
+                disabled=disabled,
+                key="run-technical-specific-sensitivity",
+            ) and area_code:
+                run_sensitivity_from_app(
+                    area_code,
+                    area_type,
+                    "technical-sensitivity-technology-specific",
+                    "technology-specific technical sensitivity",
+                    selected_pv_profile_year,
+                    selected_pv_profile_label,
+                )
+
+        st.markdown("#### General target and PV results")
+        render_technical_general_sensitivity(results_dir)
+        with st.expander("General sensitivity tables"):
+            show_sensitivity_tables(results_dir, "technical_general")
+        with st.expander("Download general sensitivity outputs"):
+            show_sensitivity_downloads(results_dir, "technical_general")
+
+        st.markdown("#### Technology-specific results")
+        render_technical_specific_sensitivity(results_dir)
+        with st.expander("Technology-specific sensitivity tables"):
+            show_sensitivity_tables(results_dir, "technical_specific")
+        with st.expander("Download technology-specific sensitivity outputs"):
+            show_sensitivity_downloads(results_dir, "technical_specific")
 
 
 def main() -> None:
@@ -1963,6 +3056,27 @@ def main() -> None:
         .cost-analysis-table tbody tr:last-child td {
             border-bottom: 1px solid rgba(145, 150, 160, 0.35);
         }
+        .calculated-cost-breakdown tbody tr.cost-section-start td {
+            border-top: 3px double rgba(180, 185, 195, 0.72);
+        }
+        .calculated-cost-breakdown tbody tr.cost-annualized td:first-child,
+        .calculated-cost-breakdown tbody tr.cost-annualized td:nth-child(2) {
+            font-weight: 700;
+        }
+        .calculated-cost-breakdown tbody tr.cost-opex-total td:first-child,
+        .calculated-cost-breakdown tbody tr.cost-opex-total td:nth-child(2),
+        .calculated-cost-breakdown tbody tr.cost-opex-total td:nth-child(3) {
+            font-weight: 700;
+        }
+        .calculated-cost-breakdown tbody tr.cost-grand-total td {
+            font-weight: 800;
+            background: rgba(120, 125, 135, 0.16);
+            border-top: 3px double rgba(220, 225, 235, 0.9);
+            border-bottom: 2px solid rgba(220, 225, 235, 0.75);
+        }
+        .calculated-cost-breakdown tbody tr.cost-grand-total td:nth-child(3) {
+            color: var(--text-color);
+        }
         .cost-analysis-table td:nth-child(3) {
             text-align: right;
             font-variant-numeric: tabular-nums;
@@ -1998,7 +3112,7 @@ def main() -> None:
     )
 
     st.header("1. Input")
-    col_code, col_mode, col_options = st.columns([1.2, 1.1, 1.0])
+    col_code, col_options = st.columns([1.35, 1.0])
     with col_code:
         area_options = area_selection_options()
         default_code = "BU19631000"
@@ -2013,13 +3127,61 @@ def main() -> None:
             ),
         )
         raw_code = str(area_options.loc[area_options["label"] == selected_area_label, "code"].iloc[0])
-    with col_mode:
-        mode_label = st.selectbox(
-            "Analysis mode",
-            list(MODE_LABELS),
-            help="Full analysis runs base case, economic sensitivity and technical sensitivity.",
-        )
     with col_options:
+        pv_profile_options = [pv_profile_option_label(None)] + [
+            pv_profile_option_label(year) for year in range(2005, 2021)
+        ]
+        selected_pv_profile_label = st.selectbox(
+            "PVGIS weather profile",
+            options=pv_profile_options,
+            index=0,
+            help=(
+                "Use the 2005-2020 PVGIS average, or select one historical "
+                "weather year for sunny/dull-year exploration. KNMI monthly "
+                "and seasonal climate overviews can help interpret whether a "
+                "selected year was relatively sunny or closer to average: "
+                "https://www.knmi.nl/nederland-nu/klimatologie/maand-en-seizoensoverzichten"
+            ),
+        )
+        selected_pv_profile_year = pv_profile_year_from_label(selected_pv_profile_label)
+        with st.expander("PVGIS year guidance", expanded=False):
+            st.markdown(
+                """
+                Use the average profile for the standard base case. For sensitivity
+                checks, single-year profiles can represent different solar-weather
+                conditions.
+                """
+            )
+            sun_years = pd.DataFrame(
+                [
+                    {"Year": 2020, "Sun hours": 2026, "Model label": "Very sunny"},
+                    {"Year": 2019, "Sun hours": 1964, "Model label": "Very sunny"},
+                    {"Year": 2018, "Sun hours": 2090, "Model label": "Very sunny"},
+                    {"Year": 2017, "Sun hours": 1763, "Model label": "Average"},
+                    {"Year": 2016, "Sun hours": 1881, "Model label": "Sunny"},
+                    {"Year": 2015, "Sun hours": 1894, "Model label": "Sunny"},
+                    {"Year": 2014, "Sun hours": 1844, "Model label": "Sunny"},
+                    {"Year": 2013, "Sun hours": 1710, "Model label": "Low sun"},
+                    {"Year": 2012, "Sun hours": 1730, "Model label": "Low sun"},
+                    {"Year": 2011, "Sun hours": 1836, "Model label": "Sunny"},
+                    {"Year": 2010, "Sun hours": 1772, "Model label": "Average"},
+                    {"Year": 2009, "Sun hours": 1888, "Model label": "Sunny"},
+                    {"Year": 2008, "Sun hours": 1794, "Model label": "Average"},
+                    {"Year": 2007, "Sun hours": 1728, "Model label": "Low sun"},
+                    {"Year": 2006, "Sun hours": 1782, "Model label": "Average"},
+                    {"Year": 2005, "Sun hours": 1820, "Model label": "Average"},
+                ]
+            )
+            st.dataframe(
+                sun_years.style.format({"Sun hours": "{:,.0f}"}),
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.caption(
+                "Sun-hour labels are indicative categories for selecting PVGIS single-year profiles. "
+                "Source: KNMI monthly and seasonal climate overviews: "
+                "https://www.knmi.nl/nederland-nu/klimatologie/maand-en-seizoensoverzichten"
+            )
         with_plots = st.checkbox(
             "Generate figures",
             value=True,
@@ -2032,13 +3194,18 @@ def main() -> None:
     elif area_type:
         st.info(f"Selected area type: {area_type}")
 
-    selected_mode = MODE_LABELS[mode_label]
-    selected_output_dir = cached_scenario_output_dir(area_code, selected_mode) if area_code else OUTPUT_DIR
+    selected_mode = "base"
+    selected_output_dir = (
+        cached_scenario_output_dir(area_code, selected_mode, selected_pv_profile_year)
+        if area_code
+        else OUTPUT_DIR
+    )
     selected_results_dir = selected_output_dir / "results" if area_code else DEFAULT_RESULTS_DIR
     selected_figures_dir = selected_output_dir / "figures" if area_code else DEFAULT_FIGURES_DIR
     legacy_summary = read_json_if_exists(DEFAULT_RESULTS_DIR / "run_summary.json")
     legacy_matches_area = (
         area_code is not None
+        and selected_pv_profile_year is None
         and not (selected_results_dir / "technology_results.csv").exists()
         and str(legacy_summary.get("area_code", "")).upper() == area_code
     )
@@ -2047,9 +3214,9 @@ def main() -> None:
         selected_figures_dir = DEFAULT_FIGURES_DIR
 
     if area_code is not None:
-        if has_cached_results(area_code, selected_mode):
+        if has_cached_results(area_code, selected_mode, selected_pv_profile_year):
             st.success(
-                "Cached outputs found for this area and mode. "
+                f"Cached outputs found for this area, mode and {selected_pv_profile_label}. "
                 "The tables and figures below are loaded from disk."
             )
         elif legacy_matches_area:
@@ -2059,11 +3226,11 @@ def main() -> None:
             )
         elif any(
             (output_dir / "results" / "technology_results.csv").exists()
-            for output_dir in scenario_output_dirs(area_code)
+            for output_dir in scenario_output_dirs(area_code, selected_pv_profile_year)
         ):
             st.info(
-                "Base-case cached outputs exist for this area. "
-                "Run full analysis if you also need sensitivity outputs."
+                f"Base-case cached outputs exist for this area and {selected_pv_profile_label}. "
+                "Use the Sensitivity analysis section below to run economic or technical sensitivity separately."
             )
         else:
             st.warning(
@@ -2071,23 +3238,15 @@ def main() -> None:
                 "Run the model once to create them."
             )
 
-    col_run_base, col_run_full = st.columns(2)
-    with col_run_base:
-        run_base_clicked = st.button(
-            "Run / refresh base case",
-            type="primary",
-            disabled=error is not None,
-            help="Runs only the base-case model and saves it to this area's scenario folder.",
-        )
-    with col_run_full:
-        run_full_clicked = st.button(
-            "Run / refresh full analysis",
-            disabled=error is not None,
-            help="Runs base case, economic sensitivity and technical sensitivity.",
-        )
+    run_base_clicked = st.button(
+        "Run / refresh base case",
+        type="primary",
+        disabled=error is not None,
+        help="Runs only the base-case model and saves it to this area's scenario folder.",
+    )
 
-    run_clicked = run_base_clicked or run_full_clicked
-    run_mode_selected = "all" if run_full_clicked else "base"
+    run_clicked = run_base_clicked
+    run_mode_selected = "base"
 
     if run_clicked and area_code is not None:
         st.header("2. Run status")
@@ -2096,19 +3255,25 @@ def main() -> None:
         status = st.status("Running pipeline...", expanded=True)
         try:
             with st.spinner("This may take several minutes. Cached results will load quickly next time."):
-                summary, log = run_pipeline_from_app(area_code, mode, with_plots)
+                summary, log = run_pipeline_from_app(
+                    area_code,
+                    mode,
+                    with_plots,
+                    selected_pv_profile_year,
+                )
             st.session_state["last_area_code"] = area_code
             st.session_state["last_area_type"] = area_type
+            st.session_state["last_pv_profile_year"] = selected_pv_profile_year
             st.session_state["last_mode"] = mode
             st.session_state["last_run_summary"] = summary
             st.session_state["last_log"] = log
-            selected_output_dir = scenario_output_dir(area_code)
+            selected_output_dir = scenario_output_dir(area_code, selected_pv_profile_year)
             selected_results_dir = selected_output_dir / "results"
             selected_figures_dir = selected_output_dir / "figures"
             status.update(label="Model run completed", state="complete", expanded=False)
             st.success(
-                f"Finished {mode_name} for {area_code}. "
-                f"Outputs saved to {scenario_output_dir(area_code)}."
+                f"Finished {mode_name} for {area_code} using {selected_pv_profile_label}. "
+                f"Outputs saved to {scenario_output_dir(area_code, selected_pv_profile_year)}."
             )
         except Exception as exc:
             status.update(label="Model run failed", state="error", expanded=True)
@@ -2127,6 +3292,7 @@ def main() -> None:
     current_mode = (
         st.session_state.get("last_mode")
         if st.session_state.get("last_area_code") == current_area_code
+        and st.session_state.get("last_pv_profile_year") == selected_pv_profile_year
         else selected_mode
     )
     current_mode = current_mode or selected_mode
@@ -2137,6 +3303,7 @@ def main() -> None:
     if (
         "last_run_summary" in st.session_state
         and st.session_state.get("last_area_code") == current_area_code
+        and st.session_state.get("last_pv_profile_year") == selected_pv_profile_year
     ):
         run_summary = st.session_state["last_run_summary"] or run_summary
 
@@ -2196,8 +3363,18 @@ def main() -> None:
 
     render_cost_analysis(current_results_dir, technology_df)
 
-    st.header("6. Downloads")
-    show_downloads(current_mode, current_results_dir)
+    render_sensitivity_analysis(
+        str(current_area_code or "").upper(),
+        area_type,
+        current_results_dir,
+        current_figures_dir,
+        selected_pv_profile_year,
+        selected_pv_profile_label,
+        disabled=error is not None,
+    )
+
+    st.header("7. Downloads")
+    show_downloads(current_results_dir)
 
     if "last_log" in st.session_state:
         with st.expander("Run log"):
