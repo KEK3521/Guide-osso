@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import base64
 import html
 import importlib
 import io
@@ -41,6 +42,8 @@ OUTPUT_DIR = PROJECT_ROOT / "outputs"
 DEFAULT_RESULTS_DIR = OUTPUT_DIR / "results"
 DEFAULT_FIGURES_DIR = OUTPUT_DIR / "figures"
 SCENARIOS_DIR = OUTPUT_DIR / "scenarios"
+MAP_CACHE_DIR = OUTPUT_DIR / "map_cache"
+THERMOGIS_MAP_STYLE_VERSION = "geological-power-ramp-v2"
 
 MODE_LABELS = {
     "Base case only": "base",
@@ -311,6 +314,135 @@ def htates_availability_from_results(results_dir: Path) -> tuple[bool | None, st
     return feasible, reason
 
 
+@st.cache_data(show_spinner=False)
+def htates_area_thermogis_precheck(area_code: str) -> dict[str, Any]:
+    """Count ThermoGIS-HTO cells around the selected CBS area for feasibility context."""
+    import geopandas as gpd
+
+    from htates_sizing import compute_geological_power
+    from thermogis_ates_loader import load_ates_cells
+    from thermogis_processor import cells_to_geodataframe
+
+    code = str(area_code or "").upper()
+    gdf = gpd.read_file(KWB_MODEL_INPUTS_GPKG)
+    gdf = gdf[gdf.geometry.notna()].copy()
+    selected = _select_geometry_for_area(gdf, code)
+    if selected.crs is None:
+        selected = selected.set_crs("EPSG:28992")
+    elif selected.crs.to_epsg() != 28992:
+        selected = selected.to_crs("EPSG:28992")
+
+    df_ates = load_ates_cells()
+    df_ates["P_geology_MW"] = compute_geological_power(df_ates)
+    cells = cells_to_geodataframe(df_ates)
+    selected_buffer = selected.copy()
+    selected_buffer["geometry"] = selected.geometry.buffer(HTATES_BUFFER_M)
+    clipped = gpd.sjoin(cells, selected_buffer[["geometry"]], how="inner", predicate="within")
+    clipped["P_geology_MW"] = pd.to_numeric(clipped["P_geology_MW"], errors="coerce")
+    positive = clipped[clipped["P_geology_MW"].fillna(0.0) > 0.0]
+
+    return {
+        "calculated_cells_in_buffer": int(len(clipped)),
+        "positive_power_cells_in_buffer": int(len(positive)),
+        "max_geological_power_MW": float(positive["P_geology_MW"].max()) if not positive.empty else 0.0,
+        "mean_geological_power_MW": float(positive["P_geology_MW"].mean()) if not positive.empty else 0.0,
+        "buffer_m": float(HTATES_BUFFER_M),
+    }
+
+
+def htates_feasibility_status(area_code: str, results_dir: Path) -> dict[str, Any]:
+    """Return a human-readable HT-ATES feasibility diagnosis for the selected area."""
+    cost = read_csv_if_exists(results_dir / "htates_cost_summary.csv")
+    sizing = read_csv_if_exists(results_dir / "htates_sizing_summary.csv")
+    if cost is None or cost.empty:
+        return {
+            "status": "Not evaluated yet",
+            "category": "unknown",
+            "message": "Run the base case to evaluate HT-ATES feasibility for this area.",
+            "severity": "info",
+            "metrics": {},
+        }
+
+    cost_row = cost.iloc[0]
+    sizing_row = sizing.iloc[0] if sizing is not None and not sizing.empty else pd.Series(dtype="object")
+    feasible = parse_bool(cost_row.get("htates_feasible", True), default=True)
+    reason = str(cost_row.get("htates_infeasible_reason", "") or "").strip()
+
+    precheck: dict[str, Any] = {}
+    try:
+        precheck = htates_area_thermogis_precheck(area_code)
+    except Exception as exc:
+        precheck = {"precheck_error": str(exc)}
+
+    metrics = {
+        "ThermoGIS cells in buffer": precheck.get("calculated_cells_in_buffer"),
+        "Usable cells with >0 MW": precheck.get("positive_power_cells_in_buffer"),
+        "Mean geological power": sizing_row.get("P_geology_single_MW", precheck.get("mean_geological_power_MW")),
+        "Installed HT-ATES power": sizing_row.get("P_th_max_MW", cost_row.get("installed_capacity_MW")),
+        "Seasonal thermal energy": sizing_row.get("E_season_MWh"),
+        "Well depth": cost_row.get("well_depth_m", sizing_row.get("well_depth_m")),
+    }
+
+    if not feasible:
+        calculated_cells = int(precheck.get("calculated_cells_in_buffer", 0) or 0)
+        positive_cells = int(precheck.get("positive_power_cells_in_buffer", 0) or 0)
+        if calculated_cells <= 0:
+            status = "No ThermoGIS-HTO data in buffer"
+            message = (
+                f"No calculated ThermoGIS-HTO cells were found within the {HTATES_BUFFER_M:g} m "
+                "buffer around this area. HT-ATES is therefore excluded from the app result."
+            )
+        elif positive_cells <= 0:
+            status = "ThermoGIS data available, but no positive geological power"
+            message = (
+                f"ThermoGIS-HTO cells exist within the {HTATES_BUFFER_M:g} m buffer, but none "
+                "has positive geological power in the simplified model. HT-ATES is excluded."
+            )
+        else:
+            status = "HT-ATES infeasible after sizing check"
+            message = reason or "The saved HT-ATES result reports infeasible sizing for this area."
+        return {
+            "status": status,
+            "category": "infeasible",
+            "message": message,
+            "reason": reason,
+            "severity": "warning",
+            "metrics": metrics,
+            "precheck": precheck,
+        }
+
+    p_geo = pd.to_numeric(pd.Series([sizing_row.get("P_geology_single_MW")]), errors="coerce").iloc[0]
+    p_inst = pd.to_numeric(pd.Series([sizing_row.get("P_th_max_MW", cost_row.get("installed_capacity_MW"))]), errors="coerce").iloc[0]
+    e_geo = pd.to_numeric(pd.Series([sizing_row.get("E_geology_single_MWh_per_year")]), errors="coerce").iloc[0]
+    e_inst = pd.to_numeric(pd.Series([sizing_row.get("E_season_MWh")]), errors="coerce").iloc[0]
+
+    power_geology_bound = pd.notna(p_geo) and pd.notna(p_inst) and p_geo > 0 and p_inst >= 0.98 * p_geo
+    energy_geology_bound = pd.notna(e_geo) and pd.notna(e_inst) and e_geo > 0 and e_inst >= 0.98 * e_geo
+    if power_geology_bound or energy_geology_bound:
+        status = "HT-ATES feasible: geology-bound"
+        message = (
+            "HT-ATES is feasible, but the installed size is limited by the available "
+            "ThermoGIS-derived geological capacity rather than by the local exceedance target."
+        )
+        category = "geology-bound"
+    else:
+        status = "HT-ATES feasible: demand-bound"
+        message = (
+            "HT-ATES is feasible, and the current case is demand-bound: the selected area's "
+            "grid exceedance relief requirement is smaller than the available geological capacity."
+        )
+        category = "demand-bound"
+
+    return {
+        "status": status,
+        "category": category,
+        "message": message,
+        "severity": "success",
+        "metrics": metrics,
+        "precheck": precheck,
+    }
+
+
 def parse_bool(value: Any, default: bool = True) -> bool:
     if isinstance(value, bool):
         return value
@@ -347,6 +479,49 @@ def render_htates_thermogis_context_expander() -> None:
             Source: [ThermoGIS](https://www.thermogis.nl/en?trk=public_post_main-feed-card_reshare-text)
             """
         )
+
+
+def _format_feasibility_value(label: str, value: Any) -> str:
+    try:
+        if value is None or pd.isna(value):
+            return "n/a"
+    except (TypeError, ValueError):
+        pass
+    if "cells" in label.casefold():
+        return f"{float(value):,.0f}"
+    if "power" in label.casefold():
+        return f"{float(value):,.2f} MW"
+    if "energy" in label.casefold():
+        return f"{float(value):,.0f} MWhth"
+    if "depth" in label.casefold():
+        return f"{float(value):,.0f} m"
+    return str(value)
+
+
+def render_htates_feasibility_card(area_code: str, results_dir: Path) -> None:
+    """Show HT-ATES feasibility logic as a compact decision-support card."""
+    status = htates_feasibility_status(area_code, results_dir)
+    with st.container(border=True):
+        st.subheader("HT-ATES feasibility")
+        severity = status.get("severity")
+        message = f"**{status.get('status', 'HT-ATES status unknown')}**  \n{status.get('message', '')}"
+        if severity == "success":
+            st.success(message)
+        elif severity == "warning":
+            st.warning(message)
+        else:
+            st.info(message)
+
+        metrics = status.get("metrics", {}) or {}
+        cols = st.columns(3)
+        for idx, (label, value) in enumerate(metrics.items()):
+            cols[idx % 3].metric(label, _format_feasibility_value(label, value))
+
+        precheck_error = (status.get("precheck") or {}).get("precheck_error")
+        if precheck_error:
+            st.caption(f"ThermoGIS pre-check could not be calculated: {precheck_error}")
+        if status.get("category") in {"infeasible", "unknown"}:
+            render_htates_thermogis_context_expander()
 
 
 def format_number(value: Any, digits: int = 1, suffix: str = "") -> str:
@@ -702,8 +877,10 @@ def thermogis_availability_overlay(max_points_per_layer: int = 2_000) -> dict[st
     from thermogis_processor import cells_to_geodataframe
 
     df_ates = load_ates_cells(variables=["power", "flow_rate"])
+    df_ates["power"] = pd.to_numeric(df_ates["power"], errors="coerce")
     df_ates["P_geology_MW"] = compute_geological_power(df_ates)
     cells = cells_to_geodataframe(df_ates)
+    cells["thermogis_power_MW"] = pd.to_numeric(cells["power"], errors="coerce")
     cells["P_geology_MW"] = pd.to_numeric(cells["P_geology_MW"], errors="coerce")
     cells["availability"] = cells["P_geology_MW"].fillna(0).gt(0).map(
         {True: "Usable HT-ATES cell", False: "Calculated ThermoGIS-HTO cell"}
@@ -726,8 +903,11 @@ def thermogis_availability_overlay(max_points_per_layer: int = 2_000) -> dict[st
     point_overlay = sampled_cells.to_crs("EPSG:4326")
     points = pd.DataFrame(
         {
+            "rd_x": sampled_cells.geometry.x,
+            "rd_y": sampled_cells.geometry.y,
             "lon": point_overlay.geometry.x,
             "lat": point_overlay.geometry.y,
+            "thermogis_power_MW": point_overlay["thermogis_power_MW"],
             "P_geology_MW": point_overlay["P_geology_MW"],
             "availability": point_overlay["availability"],
         }
@@ -735,15 +915,361 @@ def thermogis_availability_overlay(max_points_per_layer: int = 2_000) -> dict[st
     return {"visual_points": visual_points, "hover_points": points}
 
 
+def _image_data_uri(path: Path) -> str:
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:image/png;base64,{encoded}"
+
+
+@st.cache_data(show_spinner=False)
+def ensure_thermogis_background_map() -> dict[str, Any]:
+    """Create or reuse a static ThermoGIS suitability background map."""
+    import geopandas as gpd
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    from src.config import CP_WATER, HTATES_DELTA_T, RHO_WATER
+    from thermogis_ates_loader import load_ates_grid
+
+    MAP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    png_path = MAP_CACHE_DIR / "thermogis_hto_netherlands_geological_power_background.png"
+    meta_path = MAP_CACHE_DIR / "thermogis_hto_netherlands_geological_power_background.json"
+    if png_path.exists() and meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        return {"path": str(png_path), **meta}
+
+    gdf = gpd.read_file(KWB_MODEL_INPUTS_GPKG)
+    gdf = gdf[gdf.geometry.notna()].copy()
+    gdf = gdf[gdf["gemeentenaam"].astype(str).str.lower() != "buitenland"].copy()
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:28992")
+    elif gdf.crs.to_epsg() != 28992:
+        gdf = gdf.to_crs("EPSG:28992")
+
+    water_mask = gdf["water"].astype(str).str.upper().eq("JA")
+    water = gdf.loc[water_mask].copy()
+    land = gdf.loc[~water_mask].copy()
+    land_context = land.dissolve(by="gemeentenaam", as_index=False)
+
+    minx, miny, maxx, maxy = gdf.total_bounds
+    pad_x = (maxx - minx) * 0.025
+    pad_y = (maxy - miny) * 0.025
+    bounds = {
+        "minx": float(minx - pad_x),
+        "miny": float(miny - pad_y),
+        "maxx": float(maxx + pad_x),
+        "maxy": float(maxy + pad_y),
+    }
+
+    width_px = 1200
+    height_px = int(width_px * (bounds["maxy"] - bounds["miny"]) / (bounds["maxx"] - bounds["minx"]))
+
+    def to_pixel(x: float, y: float) -> tuple[int, int]:
+        px = int(round((x - bounds["minx"]) / (bounds["maxx"] - bounds["minx"]) * width_px))
+        py = int(round((bounds["maxy"] - y) / (bounds["maxy"] - bounds["miny"]) * height_px))
+        return px, py
+
+    def draw_geometry(
+        draw: ImageDraw.ImageDraw,
+        geometry,
+        fill: tuple[int, int, int, int] | None = None,
+        outline: tuple[int, int, int, int] | None = None,
+        width: int = 1,
+    ) -> None:
+        if geometry is None or geometry.is_empty:
+            return
+        geom_type = geometry.geom_type
+        if geom_type == "Polygon":
+            rings = [geometry.exterior]
+        elif geom_type == "MultiPolygon":
+            rings = [polygon.exterior for polygon in geometry.geoms]
+        else:
+            return
+        for ring in rings:
+            coords = [to_pixel(float(x), float(y)) for x, y in ring.coords]
+            if len(coords) < 3:
+                continue
+            if fill is not None:
+                draw.polygon(coords, fill=fill)
+            if outline is not None:
+                draw.line(coords + [coords[0]], fill=outline, width=width)
+
+    def power_to_rgba(power_mw: float) -> tuple[int, int, int, int]:
+        """Map geological power to a blue-green-yellow-orange suitability ramp."""
+        stops = [
+            (0.0, (43, 91, 145, 100)),
+            (0.1, (42, 157, 113, 128)),
+            (0.75, (64, 176, 113, 138)),
+            (1.5, (238, 210, 83, 152)),
+            (2.5, (232, 126, 46, 176)),
+            (3.5, (190, 73, 37, 190)),
+        ]
+        value = float(power_mw)
+        if value <= 0.0:
+            return stops[0][1]
+        for (left_value, left_color), (right_value, right_color) in zip(stops, stops[1:]):
+            if value <= right_value:
+                fraction = (value - left_value) / (right_value - left_value)
+                return tuple(
+                    int(round(left_color[channel] + fraction * (right_color[channel] - left_color[channel])))
+                    for channel in range(4)
+                )
+        return stops[-1][1]
+
+    flow_grid = load_ates_grid("flow_rate")
+    xs = flow_grid.x.values
+    ys = flow_grid.y.values
+    dx = float(abs(xs[1] - xs[0]))
+    dy = float(abs(ys[1] - ys[0]))
+
+    flow_values = np.asarray(flow_grid.values, dtype="float64")
+    geological_power_values = flow_values * CP_WATER * RHO_WATER * HTATES_DELTA_T / (3600.0 * 1e6)
+    calculated = np.isfinite(geological_power_values)
+
+    image = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    base_draw = ImageDraw.Draw(image, "RGBA")
+    for geometry in land_context.geometry:
+        draw_geometry(base_draw, geometry, fill=(217, 225, 231, 185))
+    for geometry in water.geometry:
+        draw_geometry(base_draw, geometry, fill=(68, 103, 122, 130))
+
+    thermogis_layer = Image.new("RGBA", (width_px, height_px), (0, 0, 0, 0))
+    thermogis_draw = ImageDraw.Draw(thermogis_layer, "RGBA")
+    for y_idx, y in enumerate(ys):
+        for x_idx, x in enumerate(xs):
+            if not calculated[y_idx, x_idx]:
+                continue
+            x0, y0 = to_pixel(float(x - dx / 2.0), float(y - dy / 2.0))
+            x1, y1 = to_pixel(float(x + dx / 2.0), float(y + dy / 2.0))
+            rect = [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+            thermogis_draw.rectangle(rect, fill=power_to_rgba(geological_power_values[y_idx, x_idx]))
+    image = Image.alpha_composite(image, thermogis_layer)
+
+    line_draw = ImageDraw.Draw(image, "RGBA")
+    for geometry in land_context.geometry:
+        draw_geometry(line_draw, geometry, outline=(95, 118, 134, 105), width=1)
+    for geometry in water.geometry:
+        draw_geometry(line_draw, geometry, outline=(51, 91, 111, 95), width=1)
+
+    image.save(png_path)
+
+    meta = {
+        "bounds": bounds,
+        "power_scale": {
+            "unit": "MW",
+            "label": "Estimated geological power",
+            "stops": [
+                {"value": 0.0, "color": "blue: no geological power"},
+                {"value": 0.1, "color": "green: first positive potential"},
+                {"value": 0.75, "color": "green"},
+                {"value": 1.5, "color": "yellow"},
+                {"value": 2.5, "color": "orange"},
+                {"value": 3.5, "color": "dark orange"},
+            ],
+        },
+    }
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return {"path": str(png_path), **meta}
+
+
+def _add_selected_area_cartesian_traces(fig, selected_geom, area_label: str) -> None:
+    import plotly.graph_objects as go
+
+    first = True
+    for _, row in selected_geom.iterrows():
+        for xs, ys in _geometry_line_coords(row.geometry):
+            fig.add_trace(
+                go.Scatter(
+                    x=xs,
+                    y=ys,
+                    mode="lines",
+                    fill="toself",
+                    fillcolor="rgba(220,38,38,0.28)",
+                    line={"color": "#EF4444", "width": 3.0},
+                    name="Selected area" if first else None,
+                    showlegend=first,
+                    hovertemplate=f"{area_label}<extra></extra>",
+                )
+            )
+            first = False
+
+
+@st.cache_data(show_spinner=False)
+def make_interactive_thermogis_background_map(
+    area_code: str,
+    area_name: str,
+    map_style_version: str = THERMOGIS_MAP_STYLE_VERSION,
+):
+    """Create a fast map with static ThermoGIS background and interactive selected area."""
+    import geopandas as gpd
+    import plotly.graph_objects as go
+
+    _ = map_style_version
+
+    gdf = gpd.read_file(KWB_MODEL_INPUTS_GPKG)
+    gdf = gdf[gdf.geometry.notna()].copy()
+    gdf = gdf[gdf["gemeentenaam"].astype(str).str.lower() != "buitenland"].copy()
+    selected = _select_geometry_for_area(gdf, area_code)
+    if selected.crs is None:
+        selected = selected.set_crs("EPSG:28992")
+    elif selected.crs.to_epsg() != 28992:
+        selected = selected.to_crs("EPSG:28992")
+    selected_geom = selected.dissolve()
+    selected_geom["geometry"] = selected_geom.geometry.simplify(25, preserve_topology=True)
+
+    background = ensure_thermogis_background_map()
+    bounds = background["bounds"]
+    fig = go.Figure()
+    fig.add_layout_image(
+        {
+            "source": _image_data_uri(Path(background["path"])),
+            "xref": "x",
+            "yref": "y",
+            "x": bounds["minx"],
+            "y": bounds["maxy"],
+            "sizex": bounds["maxx"] - bounds["minx"],
+            "sizey": bounds["maxy"] - bounds["miny"],
+            "sizing": "stretch",
+            "opacity": 1.0,
+            "layer": "below",
+        }
+    )
+
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 11, "color": "rgba(43,91,145,0.86)"},
+            name="0.00 MW geological power",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 11, "color": "rgba(42,157,113,0.86)"},
+            name=">0.10 MW",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 11, "color": "rgba(64,176,113,0.88)"},
+            name="~0.75 MW",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 11, "color": "rgba(238,210,83,0.92)"},
+            name="~1.50 MW",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 11, "color": "rgba(232,126,46,0.94)"},
+            name="~2.50 MW",
+            hoverinfo="skip",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=[None],
+            y=[None],
+            mode="markers",
+            marker={"symbol": "square", "size": 11, "color": "rgba(190,73,37,0.96)"},
+            name="Highest geological power",
+            hoverinfo="skip",
+        )
+    )
+
+    _add_selected_area_cartesian_traces(
+        fig,
+        selected_geom,
+        f"{area_name} ({str(area_code).upper()})",
+    )
+
+    overlay = thermogis_availability_overlay()
+    for availability in ["Calculated ThermoGIS-HTO cell", "Usable HT-ATES cell"]:
+        subset = overlay["hover_points"][overlay["hover_points"]["availability"] == availability]
+        if subset.empty:
+            continue
+        fig.add_trace(
+            go.Scatter(
+                x=subset["rd_x"],
+                y=subset["rd_y"],
+                mode="markers",
+                marker={"size": 6, "color": "rgba(255,255,255,0.01)", "line": {"width": 0}},
+                name=availability,
+                showlegend=False,
+                customdata=subset[["thermogis_power_MW", "P_geology_MW"]],
+                hovertemplate=(
+                    f"{availability}<br>"
+                    "ThermoGIS year-15 HTO power: %{customdata[0]:.2f} MW<br>"
+                    "Estimated geological power: %{customdata[1]:.2f} MW<extra></extra>"
+                ),
+            )
+        )
+
+    fig.update_xaxes(
+        range=[bounds["minx"], bounds["maxx"]],
+        visible=False,
+        constrain="domain",
+    )
+    fig.update_yaxes(
+        range=[bounds["miny"], bounds["maxy"]],
+        visible=False,
+        scaleanchor="x",
+        scaleratio=1,
+    )
+    fig.update_layout(
+        title="Selected CBS area and ThermoGIS-HTO geological-power suitability",
+        height=560,
+        margin={"l": 0, "r": 165, "t": 45, "b": 0},
+        plot_bgcolor="rgba(0,0,0,0)",
+        paper_bgcolor="rgba(0,0,0,0)",
+        legend={
+            "title": {"text": "Estimated geological power"},
+            "orientation": "v",
+            "y": 0.5,
+            "x": 1.01,
+            "xanchor": "left",
+            "yanchor": "middle",
+        },
+        dragmode="pan",
+    )
+    return fig
+
+
 @st.cache_data(show_spinner=False)
 def make_interactive_area_map(
     area_code: str,
     area_name: str,
     show_thermogis_overlay: bool = False,
+    map_style_version: str = THERMOGIS_MAP_STYLE_VERSION,
 ):
     """Create a zoomable Netherlands map with the selected CBS area highlighted."""
     import plotly.graph_objects as go
     import geopandas as gpd
+
+    if show_thermogis_overlay:
+        return make_interactive_thermogis_background_map(
+            area_code,
+            area_name,
+            map_style_version,
+        )
 
     gdf = gpd.read_file(KWB_MODEL_INPUTS_GPKG)
     gdf = gdf[gdf.geometry.notna()].copy()
@@ -960,22 +1486,30 @@ def show_area_overview_card(
                 value=False,
                 help=(
                     "Adds the national ThermoGIS-HTO grid used by the HT-ATES model. "
-                    "Blue points are calculated cells; green points have positive "
-                    "geological power in the simplified model."
+                    "The pre-rendered background colours estimated geological power: "
+                    "blue means 0.00 MW, green starts above roughly 0.10 MW, and "
+                    "yellow/orange marks higher suitability."
                 ),
                 key=f"thermogis-overlay-{area_code}",
             )
             try:
                 st.plotly_chart(
-                    make_interactive_area_map(area_code, area_name, show_thermogis_overlay),
+                    make_interactive_area_map(
+                        area_code,
+                        area_name,
+                        show_thermogis_overlay,
+                        THERMOGIS_MAP_STYLE_VERSION,
+                    ),
                     use_container_width=True,
                     theme="streamlit",
                     config={"scrollZoom": True},
                 )
                 if show_thermogis_overlay:
                     st.caption(
-                        "Zoomable CBS area map. The selected area is red; the blue/green overlay "
-                        "shows where ThermoGIS-HTO data is available in the model input."
+                        "Zoomable CBS area map. The selected area is red; the ThermoGIS-HTO "
+                        "background colours estimated geological power from 0.00 MW in blue "
+                        "towards higher yellow/orange values. Sparse invisible points provide "
+                        "hover details."
                     )
                 else:
                     st.caption("Zoomable CBS area map. The selected area is highlighted in red.")
@@ -2785,7 +3319,17 @@ def prepare_economic_spider_data(results_df: pd.DataFrame, technology: str) -> p
     """Prepare relative x-values and readable labels for one technology."""
     df = results_df[results_df["technology"].astype(str) == technology].copy()
     if df.empty:
-        return df
+        return pd.DataFrame(
+            columns=[
+                "technology",
+                "parameter",
+                "parameter_value",
+                "lcer_eur_per_mwh",
+                "base_parameter_value",
+                "relative_value",
+                "parameter_label",
+            ]
+        )
     df["parameter_value"] = pd.to_numeric(df["parameter_value"], errors="coerce")
     df["lcer_eur_per_mwh"] = pd.to_numeric(df["lcer_eur_per_mwh"], errors="coerce")
     df = df.dropna(subset=["parameter_value", "lcer_eur_per_mwh"])
@@ -2986,9 +3530,22 @@ def render_economic_sensitivity_spiders(results_dir: Path) -> None:
         st.warning("Economic sensitivity results are missing. Run economic sensitivity to create the LCER spider charts.")
         return
 
+    preferred = ["HT-ATES", "Community battery", "Aggregated home batteries"]
+    present = set(results_df["technology"].astype(str)) if "technology" in results_df.columns else set()
+    technologies = [technology for technology in preferred if technology in present]
+    missing = [technology for technology in preferred if technology not in present]
+    if missing:
+        st.info(
+            "Some technologies are not included in this sensitivity output: "
+            f"{', '.join(missing)}. This can happen when the selected area has no usable "
+            "ThermoGIS-HTO data, so HT-ATES is not evaluated for that area."
+        )
+
     inconsistent = []
-    for technology in ["HT-ATES", "Community battery", "Aggregated home batteries"]:
+    for technology in technologies:
         prepared = prepare_economic_spider_data(results_df, technology)
+        if prepared.empty or "relative_value" not in prepared.columns:
+            continue
         base_points = prepared[(prepared["relative_value"] - 1.0).abs() < 1e-6]
         if not base_points.empty and (base_points["lcer_eur_per_mwh"].max() - base_points["lcer_eur_per_mwh"].min()) > 1.0:
             inconsistent.append(technology)
@@ -3002,9 +3559,9 @@ def render_economic_sensitivity_spiders(results_dir: Path) -> None:
         "Each line varies one economic parameter while keeping the technical sizing and dispatch fixed. "
         "The x-axis is relative to the base-case parameter value; the y-axis is LCER."
     )
-    preferred = ["HT-ATES", "Community battery", "Aggregated home batteries"]
-    present = set(results_df["technology"].astype(str)) if "technology" in results_df.columns else set()
-    technologies = [technology for technology in preferred if technology in present]
+    if not technologies:
+        st.warning("No recognized technologies are available in the economic sensitivity output.")
+        return
     cols = st.columns(max(len(technologies), 1))
     for col, technology in zip(cols, technologies):
         with col:
@@ -3847,6 +4404,10 @@ def main() -> None:
                 household_count,
                 current_figures_dir,
             )
+            render_htates_feasibility_card(
+                str(displayed_code or current_area_code).upper(),
+                current_results_dir,
+            )
 
             if baseline_df is not None and not baseline_df.empty:
                 render_baseline_exceedance_summary(
@@ -3856,24 +4417,6 @@ def main() -> None:
                 )
             else:
                 st.warning("Baseline exceedance output not found.")
-
-            if technology_df is not None and not technology_df.empty:
-                infeasible = technology_df[
-                    (technology_df["technology"].astype(str).str.contains("HT-ATES", case=False, na=False))
-                    & (technology_df["total_exceedance_relief_mwh_per_year"].fillna(0) <= 0)
-                ]
-                htates_cost = read_csv_if_exists(current_results_dir / "htates_cost_summary.csv")
-                if htates_cost is not None and "htates_feasible" in htates_cost.columns:
-                    if not parse_bool(htates_cost["htates_feasible"].iloc[0]):
-                        reason = htates_cost.get("htates_infeasible_reason", pd.Series([""])).iloc[0]
-                        st.warning(
-                            "HT-ATES is not available for this area based on the ThermoGIS "
-                            f"selection used by the model. {reason} HT-ATES-specific cost and "
-                            "COP sensitivity calculations will be skipped."
-                        )
-                        render_htates_thermogis_context_expander()
-                elif not infeasible.empty:
-                    st.warning("HT-ATES did not provide grid exceedance relief in this run.")
         else:
             st.info("Run the model to create and display results.")
 
