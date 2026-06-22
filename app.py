@@ -300,6 +300,55 @@ def read_json_if_exists(path: Path) -> dict[str, Any]:
         return {}
 
 
+def htates_availability_from_results(results_dir: Path) -> tuple[bool | None, str]:
+    cost = read_csv_if_exists(results_dir / "htates_cost_summary.csv")
+    if cost is None or cost.empty or "htates_feasible" not in cost.columns:
+        return None, ""
+    feasible = parse_bool(cost["htates_feasible"].iloc[0])
+    reason = ""
+    if not feasible and "htates_infeasible_reason" in cost.columns:
+        reason = str(cost["htates_infeasible_reason"].iloc[0])
+    return feasible, reason
+
+
+def parse_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if pd.isna(value):
+        return default
+    text = str(value).strip().casefold()
+    if text in {"true", "1", "yes", "y"}:
+        return True
+    if text in {"false", "0", "no", "n"}:
+        return False
+    return default
+
+
+def render_htates_thermogis_context_expander() -> None:
+    with st.expander("What does HT-ATES availability mean?"):
+        st.markdown(
+            """
+            The HT-ATES assessment in this app uses the calculated
+            **ThermoGIS-HTO Zand van Brussel Laagpakket (NLDOBR)** aquifer layer.
+            At the time of this model setup, this was the calculated HTO layer
+            available in the ThermoGIS-HTO mapviewer for HT-ATES potential.
+
+            If no valid cells are found for the selected area, the model treats
+            HT-ATES as unavailable for this app run. This should be interpreted
+            as a **ThermoGIS-HTO data/model limitation**, not as proof that
+            underground thermal storage is physically impossible. Other aquifers
+            or formations may be relevant, but they are not included in the
+            current calculated ThermoGIS-HTO layer used by this model.
+
+            The “year 15” power values represent ThermoGIS steady-state-style
+            HT-ATES performance after repeated seasonal operation, rather than
+            first-year performance.
+
+            Source: [ThermoGIS](https://www.thermogis.nl/en?trk=public_post_main-feed-card_reshare-text)
+            """
+        )
+
+
 def format_number(value: Any, digits: int = 1, suffix: str = "") -> str:
     try:
         number = float(value)
@@ -308,6 +357,102 @@ def format_number(value: Any, digits: int = 1, suffix: str = "") -> str:
     if pd.isna(number):
         return "n/a"
     return f"{number:,.{digits}f}{suffix}"
+
+
+def format_compact_number(value: Any, digits: int = 0, suffix: str = "") -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "n/a"
+    if pd.isna(number):
+        return "n/a"
+    return f"{number:,.{digits}f}{suffix}"
+
+
+def render_landing_header() -> None:
+    st.markdown(
+        """
+        <div class="app-hero">
+            <div class="app-eyebrow">Guidehouse MSc Energy Science decision-support model</div>
+            <h1>Grid Exceedance Relief Decision Tool</h1>
+            <p>
+                Compare HT-ATES, modular community batteries and aggregated home batteries
+                for import- and export-side grid exceedance relief in Dutch residential areas.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    cols = st.columns(4)
+    cols[0].caption("Positive net load = electricity import")
+    cols[1].caption("Negative net load = electricity export")
+    cols[2].caption("Main KPI = LCER [EUR/MWh]")
+    cols[3].caption("Dispatch and costs reuse the saved model outputs")
+
+
+def section_container():
+    """Return a bordered Streamlit container when available."""
+    try:
+        return st.container(border=True)
+    except TypeError:
+        return st.container()
+
+
+def _best_lcer_row(technology_df: pd.DataFrame | None) -> pd.Series | None:
+    if technology_df is None or technology_df.empty or "lcer_eur_per_mwh" not in technology_df.columns:
+        return None
+    ranked = technology_df.copy()
+    ranked["lcer_eur_per_mwh"] = pd.to_numeric(ranked["lcer_eur_per_mwh"], errors="coerce")
+    ranked = ranked.dropna(subset=["lcer_eur_per_mwh"])
+    if ranked.empty:
+        return None
+    return ranked.sort_values("lcer_eur_per_mwh").iloc[0]
+
+
+def render_run_summary_card(
+    run_summary: dict[str, Any],
+    baseline_df: pd.DataFrame | None,
+    technology_df: pd.DataFrame | None,
+    area_code: str,
+    pv_profile_label: str,
+) -> None:
+    """Show a compact dashboard card for the active scenario."""
+    district = run_summary.get("district", {}) if isinstance(run_summary, dict) else {}
+    area_name = district.get("district_name") if isinstance(district, dict) else None
+    area_label = area_name or area_display_name(area_code) or str(area_code)
+    percentile = run_summary.get("percentile") if isinstance(run_summary, dict) else None
+    baseline = baseline_df.iloc[0] if baseline_df is not None and not baseline_df.empty else pd.Series(dtype="object")
+    best = _best_lcer_row(technology_df)
+    best_technology = str(best["technology"]) if best is not None else "n/a"
+    best_lcer = best.get("lcer_eur_per_mwh") if best is not None else None
+    try:
+        card = st.container(border=True)
+    except TypeError:
+        card = st.container()
+    with card:
+        st.markdown("#### Scenario run summary")
+        top = st.columns([1.4, 1.0, 1.0])
+        top[0].metric("Selected area", area_label)
+        top[1].metric("PV profile", pv_profile_label.replace("PVGIS ", ""))
+        top[2].metric(
+            "Reference percentile",
+            f"P{float(percentile) * 100:g}" if percentile is not None else "n/a",
+        )
+
+        bottom = st.columns(4)
+        bottom[0].metric(
+            "Total baseline exceedance",
+            format_number(baseline.get("annual_total_exceedance_MWh"), 1, " MWh/year"),
+        )
+        bottom[1].metric(
+            "Import / export limits",
+            (
+                f"{format_number(baseline.get('import_limit_MW'), 3, ' MW')} / "
+                f"{format_number(baseline.get('export_limit_MW'), 3, ' MW')}"
+            ),
+        )
+        bottom[2].metric("Best technology", best_technology)
+        bottom[3].metric("Best LCER", format_compact_number(best_lcer, 0, " EUR/MWh"))
 
 
 def display_metric_row(baseline: pd.Series) -> None:
@@ -329,10 +474,21 @@ def display_metric_row(baseline: pd.Series) -> None:
     cols[0].metric(
         "Import reference limit",
         format_number(baseline.get("import_limit_MW"), 3, " MW"),
+        help=(
+            "Fixed baseline import threshold used to measure grid exceedance relief. "
+            "Positive net load above this value is counted as import-side exceedance. "
+            "In the base case this is calculated from the selected reference percentile."
+        ),
     )
     cols[1].metric(
         "Export reference limit",
         format_number(baseline.get("export_limit_MW"), 3, " MW"),
+        help=(
+            "Fixed baseline export threshold used to measure grid exceedance relief. "
+            "Negative net load below this value, shown as export magnitude, is counted "
+            "as export-side exceedance. In the base case this is calculated from the "
+            "selected reference percentile."
+        ),
     )
 
 
@@ -539,7 +695,52 @@ def _select_geometry_for_area(gdf, area_code: str):
 
 
 @st.cache_data(show_spinner=False)
-def make_interactive_area_map(area_code: str, area_name: str):
+def thermogis_availability_overlay(max_points_per_layer: int = 2_000) -> dict[str, Any]:
+    """Return lightweight ThermoGIS-HTO point and coverage overlays."""
+    from htates_sizing import compute_geological_power
+    from thermogis_ates_loader import load_ates_cells
+    from thermogis_processor import cells_to_geodataframe
+
+    df_ates = load_ates_cells(variables=["power", "flow_rate"])
+    df_ates["P_geology_MW"] = compute_geological_power(df_ates)
+    cells = cells_to_geodataframe(df_ates)
+    cells["P_geology_MW"] = pd.to_numeric(cells["P_geology_MW"], errors="coerce")
+    cells["availability"] = cells["P_geology_MW"].fillna(0).gt(0).map(
+        {True: "Usable HT-ATES cell", False: "Calculated ThermoGIS-HTO cell"}
+    )
+    visual_cells = cells.to_crs("EPSG:4326")
+    visual_points = pd.DataFrame(
+        {
+            "lon": visual_cells.geometry.x,
+            "lat": visual_cells.geometry.y,
+            "availability": visual_cells["availability"],
+        }
+    )
+
+    sampled = []
+    for availability, subset in cells.groupby("availability", sort=False):
+        if len(subset) > max_points_per_layer:
+            subset = subset.sample(n=max_points_per_layer, random_state=42)
+        sampled.append(subset)
+    sampled_cells = pd.concat(sampled, ignore_index=True)
+    point_overlay = sampled_cells.to_crs("EPSG:4326")
+    points = pd.DataFrame(
+        {
+            "lon": point_overlay.geometry.x,
+            "lat": point_overlay.geometry.y,
+            "P_geology_MW": point_overlay["P_geology_MW"],
+            "availability": point_overlay["availability"],
+        }
+    )
+    return {"visual_points": visual_points, "hover_points": points}
+
+
+@st.cache_data(show_spinner=False)
+def make_interactive_area_map(
+    area_code: str,
+    area_name: str,
+    show_thermogis_overlay: bool = False,
+):
     """Create a zoomable Netherlands map with the selected CBS area highlighted."""
     import plotly.graph_objects as go
     import geopandas as gpd
@@ -603,6 +804,59 @@ def make_interactive_area_map(area_code: str, area_name: str):
             name="Municipalities",
         )
     )
+    if show_thermogis_overlay:
+        overlay = thermogis_availability_overlay()
+        visual_points = overlay["visual_points"]
+        for availability, color, size in [
+            ("Calculated ThermoGIS-HTO cell", "rgba(96,165,250,0.44)", 3.8),
+            ("Usable HT-ATES cell", "rgba(34,197,94,0.58)", 4.1),
+        ]:
+            subset = visual_points[visual_points["availability"] == availability]
+            if subset.empty:
+                continue
+            fig.add_trace(
+                go.Scattergeo(
+                    lon=subset["lon"],
+                    lat=subset["lat"],
+                    mode="markers",
+                    marker={
+                        "size": size,
+                        "color": color,
+                        "symbol": "square",
+                        "line": {"width": 0},
+                    },
+                    hoverinfo="skip",
+                    name=availability.replace(" cell", " coverage"),
+                    showlegend=True,
+                )
+            )
+        points = overlay["hover_points"]
+        for availability, color, size in [
+            ("Calculated ThermoGIS-HTO cell", "rgba(96,165,250,0.05)", 4.0),
+            ("Usable HT-ATES cell", "rgba(34,197,94,0.06)", 4.0),
+        ]:
+            subset = points[points["availability"] == availability]
+            if subset.empty:
+                continue
+            fig.add_trace(
+                go.Scattergeo(
+                    lon=subset["lon"],
+                    lat=subset["lat"],
+                    mode="markers",
+                    marker={
+                        "size": size,
+                        "color": color,
+                        "line": {"width": 0},
+                    },
+                    name=availability,
+                    showlegend=False,
+                    customdata=subset[["P_geology_MW"]],
+                    hovertemplate=(
+                        f"{availability}<br>"
+                        "Geological power: %{customdata[0]:.2f} MW<extra></extra>"
+                    ),
+                )
+            )
     fig.add_trace(
         go.Choropleth(
             geojson=json.loads(selected_geom.to_json()),
@@ -628,7 +882,13 @@ def make_interactive_area_map(area_code: str, area_name: str):
         title="Selected CBS area in the Netherlands",
         height=560,
         margin={"l": 0, "r": 0, "t": 45, "b": 0},
-        showlegend=False,
+        showlegend=show_thermogis_overlay,
+        legend={
+            "orientation": "h",
+            "y": -0.02,
+            "x": 0.5,
+            "xanchor": "center",
+        },
     )
     return fig
 
@@ -695,14 +955,30 @@ def show_area_overview_card(
             key=f"map-view-{area_code}",
         )
         if map_view == "Area map":
+            show_thermogis_overlay = st.checkbox(
+                "Show ThermoGIS-HTO data overlay",
+                value=False,
+                help=(
+                    "Adds the national ThermoGIS-HTO grid used by the HT-ATES model. "
+                    "Blue points are calculated cells; green points have positive "
+                    "geological power in the simplified model."
+                ),
+                key=f"thermogis-overlay-{area_code}",
+            )
             try:
                 st.plotly_chart(
-                    make_interactive_area_map(area_code, area_name),
+                    make_interactive_area_map(area_code, area_name, show_thermogis_overlay),
                     use_container_width=True,
                     theme="streamlit",
                     config={"scrollZoom": True},
                 )
-                st.caption("Zoomable CBS area map. The selected area is highlighted in red.")
+                if show_thermogis_overlay:
+                    st.caption(
+                        "Zoomable CBS area map. The selected area is red; the blue/green overlay "
+                        "shows where ThermoGIS-HTO data is available in the model input."
+                    )
+                else:
+                    st.caption("Zoomable CBS area map. The selected area is highlighted in red.")
             except Exception as exc:
                 st.warning(f"Could not create interactive area map: {exc}")
                 area_map_file = ensure_selected_area_map(area_code, figures_dir)
@@ -729,6 +1005,7 @@ def show_area_overview_card(
                     config={"scrollZoom": True},
                 )
                 st.caption("Smooth interpolated well-depth surface from viable ThermoGIS cells.")
+                render_htates_thermogis_context_expander()
             else:
                 depth_map_file = ensure_htates_depth_map(area_code, figures_dir)
                 if depth_map_file is not None and depth_map_file.exists():
@@ -737,11 +1014,13 @@ def show_area_overview_card(
                         caption="HT-ATES viable cells and depth",
                         use_container_width=True,
                     )
+                    render_htates_thermogis_context_expander()
                 else:
                     st.info(
                         "No HT-ATES depth map is available for this area. "
                         "This can happen when no viable ThermoGIS cells are found nearby."
                     )
+                    render_htates_thermogis_context_expander()
     st.markdown("</div>", unsafe_allow_html=True)
 
 
@@ -1654,6 +1933,7 @@ def technology_cost_sections(
 def economic_ranking_table(technology_results: pd.DataFrame) -> pd.DataFrame:
     """Return report-style economic KPI ranking table."""
     columns = {
+        "rank_by_lcer": "Rank",
         "technology": "Technology",
         "lcer_eur_per_mwh": "LCER [EUR/MWh]",
         "total_annualized_cost_eur_per_year": "Total annualized cost [EUR/year]",
@@ -1661,7 +1941,6 @@ def economic_ranking_table(technology_results: pd.DataFrame) -> pd.DataFrame:
         "annualized_cost_per_dwelling_eur_per_year": "Cost per dwelling [EUR/dwelling/year]",
         "capex_share_percent": "CAPEX share [%]",
         "opex_share_percent": "OPEX share [%]",
-        "rank_by_lcer": "Rank",
     }
     existing = [col for col in columns if col in technology_results.columns]
     out = technology_results[existing].copy().rename(columns=columns)
@@ -1823,7 +2102,7 @@ def make_lcer_bar_chart(technology_results: pd.DataFrame):
 
 def render_cost_analysis(results_dir: Path, technology_results: pd.DataFrame | None) -> None:
     """Render cost-breakdown and economic ranking tables."""
-    st.header("5. Cost analysis")
+    st.header("4. Cost analysis")
     ranking_tab, breakdown_tab = st.tabs(["Economic ranking KPIs", "Technology cost breakdown"])
     with breakdown_tab:
         technology = st.selectbox(
@@ -2580,6 +2859,126 @@ def make_economic_spider_chart(results_df: pd.DataFrame, technology: str):
     return fig
 
 
+def _ranking_stability_stats(results_df: pd.DataFrame) -> dict[str, Any] | None:
+    if results_df is None or results_df.empty:
+        return None
+    required = {"parameter", "parameter_value", "technology", "lcer_eur_per_mwh"}
+    if not required.issubset(results_df.columns):
+        return None
+    df = results_df.copy()
+    df["lcer_eur_per_mwh"] = pd.to_numeric(df["lcer_eur_per_mwh"], errors="coerce")
+    df = df.dropna(subset=["lcer_eur_per_mwh"])
+    if df.empty:
+        return None
+    winners = (
+        df.sort_values("lcer_eur_per_mwh")
+        .groupby(["parameter", "parameter_value"], as_index=False)
+        .first()
+    )
+    winner_counts = winners["technology"].value_counts()
+    top_technology = str(winner_counts.index[0])
+    top_count = int(winner_counts.iloc[0])
+    total = int(len(winners))
+    share = top_count / total * 100.0 if total else 0.0
+    ranking_signatures = (
+        df.sort_values(["parameter", "parameter_value", "lcer_eur_per_mwh"])
+        .groupby(["parameter", "parameter_value"])["technology"]
+        .apply(lambda s: tuple(s.astype(str)))
+    )
+    ranking_changed = ranking_signatures.nunique() > 1
+    return {
+        "top_technology": top_technology,
+        "top_count": top_count,
+        "total": total,
+        "share": share,
+        "ranking_changed": ranking_changed,
+    }
+
+
+def _ranking_stability_text(results_df: pd.DataFrame, group_label: str) -> str:
+    stats = _ranking_stability_stats(results_df)
+    if stats is None:
+        return "Ranking stability cannot be calculated because required LCER columns are missing."
+    top_technology = stats["top_technology"]
+    top_count = stats["top_count"]
+    total = stats["total"]
+    share = stats["share"]
+    ranking_changed = stats["ranking_changed"]
+    changed_text = "ranking changes occur" if ranking_changed else "the ranking is stable"
+    return (
+        f"For {group_label}, **{top_technology}** is the lowest-LCER option in "
+        f"{top_count} of {total} scenarios ({share:.0f}%). Overall, {changed_text}."
+    )
+
+
+def _bold_markdown_to_html(text: str) -> str:
+    escaped = html.escape(str(text))
+    return re.sub(r"\*\*(.*?)\*\*", r"<strong>\1</strong>", escaped)
+
+
+def _sensitivity_parameter_label(parameter: str) -> str:
+    if parameter in ECONOMIC_SENSITIVITY_LABELS:
+        return ECONOMIC_SENSITIVITY_LABELS[parameter]
+    if parameter in TECHNICAL_PARAMETER_TITLES:
+        return TECHNICAL_PARAMETER_TITLES[parameter].split(". ", 1)[-1]
+    return parameter.replace("_", " ")
+
+
+def _strongest_sensitivity_text(results_df: pd.DataFrame, group_label: str) -> str:
+    if results_df is None or results_df.empty:
+        return ""
+    required = {"parameter", "technology", "lcer_eur_per_mwh"}
+    if not required.issubset(results_df.columns):
+        return ""
+    df = results_df.copy()
+    df["lcer_eur_per_mwh"] = pd.to_numeric(df["lcer_eur_per_mwh"], errors="coerce")
+    ranges = (
+        df.dropna(subset=["lcer_eur_per_mwh"])
+        .groupby(["technology", "parameter"])["lcer_eur_per_mwh"]
+        .agg(lambda x: float(x.max() - x.min()))
+        .reset_index(name="lcer_range")
+        .sort_values("lcer_range", ascending=False)
+    )
+    if ranges.empty:
+        return ""
+    strongest = ranges.iloc[0]
+    parameter_label = _sensitivity_parameter_label(str(strongest["parameter"]))
+    return (
+        f"The largest LCER spread in {group_label} is for **{strongest['technology']}** "
+        f"under **{parameter_label}** ({strongest['lcer_range']:,.0f} EUR/MWh)."
+    )
+
+
+def render_sensitivity_insight_box(
+    results_df: pd.DataFrame | None,
+    group_label: str,
+) -> None:
+    if results_df is None or results_df.empty:
+        return
+    st.markdown("**Interpretation and ranking stability**")
+    stats = _ranking_stability_stats(results_df)
+    if stats is not None:
+        cols = st.columns(3)
+        cols[0].metric("Most frequent rank 1", stats["top_technology"])
+        cols[1].metric("Rank-1 stability", f"{stats['share']:.0f}%")
+        cols[2].metric(
+            "Ranking status",
+            "Changes" if stats["ranking_changed"] else "Stable",
+        )
+    stability = _ranking_stability_text(results_df, group_label)
+    strongest = _strongest_sensitivity_text(results_df, group_label)
+    body = f"{_bold_markdown_to_html(stability)}<br>{_bold_markdown_to_html(strongest)}"
+    st.markdown(
+        f"""
+        <div class="insight-box">
+            <strong>Interpretation</strong><br>
+            {body}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_economic_sensitivity_spiders(results_dir: Path) -> None:
     results_path = results_dir / "economic_sensitivity_results.csv"
     results_df = read_csv_if_exists(results_path)
@@ -2598,14 +2997,15 @@ def render_economic_sensitivity_spiders(results_dir: Path) -> None:
             "The existing economic sensitivity CSV has inconsistent base-case LCER points for "
             f"{', '.join(inconsistent)}. Rerun economic sensitivity to regenerate it with the corrected OPEX handling."
         )
-
     st.markdown("**LCER spider charts**")
     st.caption(
         "Each line varies one economic parameter while keeping the technical sizing and dispatch fixed. "
         "The x-axis is relative to the base-case parameter value; the y-axis is LCER."
     )
-    technologies = ["HT-ATES", "Community battery", "Aggregated home batteries"]
-    cols = st.columns(3)
+    preferred = ["HT-ATES", "Community battery", "Aggregated home batteries"]
+    present = set(results_df["technology"].astype(str)) if "technology" in results_df.columns else set()
+    technologies = [technology for technology in preferred if technology in present]
+    cols = st.columns(max(len(technologies), 1))
     for col, technology in zip(cols, technologies):
         with col:
             st.plotly_chart(
@@ -2613,6 +3013,7 @@ def render_economic_sensitivity_spiders(results_dir: Path) -> None:
                 use_container_width=True,
                 theme="streamlit",
             )
+    render_sensitivity_insight_box(results_df, "economic sensitivity")
 
 
 TECHNICAL_GENERAL_PARAMETERS = [
@@ -2743,6 +3144,11 @@ def make_technical_general_bar_chart(df: pd.DataFrame, metric: str):
     y_column = "lcer_eur_per_mwh" if metric == "LCER" else "annualized_cost_kEUR_per_year"
     y_title = "LCER [EUR/MWh]" if metric == "LCER" else "Annualized cost [kEUR/year]"
     data = _prepare_technical_plot_data(df, TECHNICAL_GENERAL_PARAMETERS)
+    shared_y_max = (
+        _nice_lcer_axis_max(data[y_column])
+        if metric == "LCER"
+        else _nice_cost_axis_max(data[y_column])
+    )
     fig = make_subplots(
         rows=1,
         cols=2,
@@ -2752,8 +3158,8 @@ def make_technical_general_bar_chart(df: pd.DataFrame, metric: str):
     for idx, parameter in enumerate(TECHNICAL_GENERAL_PARAMETERS, start=1):
         _add_grouped_bar_trace(fig, data[data["parameter"] == parameter], y_column, 1, idx)
         fig.update_xaxes(title_text=TECHNICAL_PARAMETER_AXIS_TITLES[parameter], row=1, col=idx)
-    fig.update_yaxes(title_text=y_title, row=1, col=1)
-    fig.update_yaxes(title_text=y_title, row=1, col=2)
+    fig.update_yaxes(title_text=y_title, range=[0, shared_y_max], row=1, col=1)
+    fig.update_yaxes(title_text=y_title, range=[0, shared_y_max], row=1, col=2)
     fig.update_layout(
         barmode="group",
         height=430,
@@ -2782,20 +3188,68 @@ def _specific_bar_text(data: pd.DataFrame, parameter: str) -> list[str]:
     return ["" for _ in range(len(data))]
 
 
+def _nice_cost_axis_max(values: pd.Series) -> float:
+    """Return a shared, readable kEUR/year axis ceiling for cost panels."""
+    numeric = pd.to_numeric(values, errors="coerce").dropna()
+    if numeric.empty:
+        return 1.0
+    raw_max = max(float(numeric.max()) * 1.08, 1.0)
+    if raw_max <= 100:
+        step = 25
+    elif raw_max <= 500:
+        step = 100
+    elif raw_max <= 1000:
+        step = 200
+    else:
+        step = 500
+    return float(((int(raw_max + step - 1) // step) * step))
+
+
+def _nice_lcer_axis_max(values: pd.Series) -> float:
+    """Return a shared, report-friendly LCER axis ceiling for sensitivity panels."""
+    numeric = pd.to_numeric(values, errors="coerce").dropna()
+    if numeric.empty:
+        return 1.0
+    raw_max = max(float(numeric.max()) * 1.08, 1.0)
+    if raw_max <= 1000:
+        step = 250
+    elif raw_max <= 6000:
+        step = 1000
+    elif raw_max <= 15000:
+        step = 2500
+    else:
+        step = 5000
+    return float(((int(raw_max + step - 1) // step) * step))
+
+
 def make_technical_specific_bar_chart(df: pd.DataFrame):
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
     data = _prepare_technical_plot_data(df, TECHNICAL_SPECIFIC_PARAMETERS)
+    shared_y_max = _nice_lcer_axis_max(data["lcer_eur_per_mwh"])
+    available_parameters = [
+        parameter
+        for parameter in TECHNICAL_SPECIFIC_PARAMETERS
+        if not _tech_specific_subset(data, parameter).empty
+    ]
+    if not available_parameters:
+        available_parameters = TECHNICAL_SPECIFIC_PARAMETERS
+    n_panels = len(available_parameters)
+    n_cols = 2 if n_panels > 1 else 1
+    n_rows = int((n_panels + n_cols - 1) / n_cols)
     fig = make_subplots(
-        rows=2,
-        cols=2,
-        subplot_titles=[TECHNICAL_PARAMETER_TITLES[p] for p in TECHNICAL_SPECIFIC_PARAMETERS],
+        rows=n_rows,
+        cols=n_cols,
+        subplot_titles=[TECHNICAL_PARAMETER_TITLES[p] for p in available_parameters],
         horizontal_spacing=0.12,
         vertical_spacing=0.18,
     )
-    positions = [(1, 1), (1, 2), (2, 1), (2, 2)]
-    for parameter, (row, col) in zip(TECHNICAL_SPECIFIC_PARAMETERS, positions):
+    positions = [
+        (idx // n_cols + 1, idx % n_cols + 1)
+        for idx in range(n_panels)
+    ]
+    for parameter, (row, col) in zip(available_parameters, positions):
         subset = _tech_specific_subset(data, parameter)
         if subset.empty:
             continue
@@ -2816,9 +3270,9 @@ def make_technical_specific_bar_chart(df: pd.DataFrame):
             col=col,
         )
         fig.update_xaxes(title_text=TECHNICAL_PARAMETER_AXIS_TITLES[parameter], row=row, col=col)
-        fig.update_yaxes(title_text="LCER [EUR/MWh]", row=row, col=col)
+        fig.update_yaxes(title_text="LCER [EUR/MWh]", range=[0, shared_y_max], row=row, col=col)
     fig.update_layout(
-        height=720,
+        height=720 if n_rows > 1 else 430,
         margin={"l": 10, "r": 10, "t": 70, "b": 30},
     )
     return fig
@@ -2841,6 +3295,7 @@ def render_technical_general_sensitivity(results_dir: Path) -> None:
         use_container_width=True,
         theme="streamlit",
     )
+    render_sensitivity_insight_box(df, "general technical sensitivity")
 
 
 def render_technical_specific_sensitivity(results_dir: Path) -> None:
@@ -2906,15 +3361,22 @@ def render_sensitivity_analysis(
     disabled: bool,
 ) -> None:
     """Render separated economic and technical sensitivity controls and outputs."""
-    st.header("6. Sensitivity analysis")
-    st.write(
-        "Run economic and technical sensitivities separately. Economic sensitivity "
-        "varies cost assumptions only; technical sensitivity reruns sizing and dispatch "
-        "for technical target and availability changes."
+    st.header("5. Sensitivity analysis")
+    st.caption(
+        "Run cost-only and technical sensitivities separately. Figures are shown first; "
+        "interpretation and ranking stability are available below each chart."
     )
+    htates_feasible, htates_reason = htates_availability_from_results(results_dir)
+    if htates_feasible is False:
+        st.info(
+            "HT-ATES is not available for this selected area, so HT-ATES cost and COP "
+            f"sensitivities are skipped to reduce runtime. Reason: {htates_reason}"
+        )
+        render_htates_thermogis_context_expander()
 
     run_both = st.button(
         "Run both sensitivity analyses",
+        type="primary",
         disabled=disabled,
         help="Explicitly runs economic and technical sensitivity analyses.",
     )
@@ -2930,11 +3392,7 @@ def render_sensitivity_analysis(
 
     econ_tab, tech_tab = st.tabs(["Economic sensitivity", "Technical sensitivity"])
     with econ_tab:
-        st.markdown(
-            "Cost-parameter sensitivity keeps the base-case technology sizing and "
-            "dispatch fixed, then recalculates annualized cost and LCER for changed "
-            "economic assumptions."
-        )
+        st.caption("Cost parameters vary one at a time; base-case sizing and dispatch stay fixed.")
         if st.button(
             "Run economic sensitivity",
             disabled=disabled,
@@ -2955,11 +3413,7 @@ def render_sensitivity_analysis(
             show_sensitivity_downloads(results_dir, "economic")
 
     with tech_tab:
-        st.markdown(
-            "Technical sensitivity reruns sizing, dispatch, costs and LCER. "
-            "The general sensitivities change the exceedance reference and PV profile; "
-            "the technology-specific sensitivities change availability, modularity and HT-ATES COP assumptions."
-        )
+        st.caption("Technical scenarios rerun sizing, dispatch, costs and LCER.")
         general_col, specific_col = st.columns(2)
         with general_col:
             st.markdown("**General target and PV sensitivities**")
@@ -3017,6 +3471,51 @@ def main() -> None:
     st.markdown(
         """
         <style>
+        .app-hero {
+            padding: 1.1rem 1.25rem 1.2rem 1.25rem;
+            margin: 0.15rem 0 1.0rem 0;
+            border: 1px solid rgba(145, 150, 160, 0.28);
+            border-radius: 0.8rem;
+            background:
+                linear-gradient(135deg, rgba(205, 58, 58, 0.14), rgba(120, 125, 135, 0.08)),
+                rgba(120, 125, 135, 0.05);
+        }
+        .app-hero h1 {
+            margin: 0.15rem 0 0.35rem 0;
+            font-size: 2.35rem;
+            line-height: 1.08;
+        }
+        .app-hero p {
+            margin: 0;
+            max-width: 58rem;
+            color: var(--text-color);
+            opacity: 0.78;
+            font-size: 1.02rem;
+        }
+        .app-eyebrow {
+            color: #ff4b4b;
+            font-weight: 700;
+            letter-spacing: 0.035em;
+            text-transform: uppercase;
+            font-size: 0.78rem;
+        }
+        .summary-card {
+            padding: 0.8rem 0.95rem 0.35rem 0.95rem;
+            margin: 0.2rem 0 1.0rem 0;
+            border: 1px solid rgba(145, 150, 160, 0.25);
+            border-radius: 0.7rem;
+            background: rgba(120, 125, 135, 0.06);
+        }
+        .insight-box {
+            padding: 0.65rem 0.85rem;
+            margin: 0.45rem 0 0.65rem 0;
+            border-left: 3px solid rgba(255, 75, 75, 0.75);
+            border-radius: 0.45rem;
+            background: rgba(120, 125, 135, 0.075);
+        }
+        .insight-box strong {
+            color: var(--text-color);
+        }
         .area-overview [data-testid="stMetric"] {
             padding: 0.15rem 0 0.35rem 0;
         }
@@ -3103,156 +3602,163 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    st.title("Grid Exceedance Relief Model")
-    st.caption("Local Streamlit interface for the Guidehouse MSc Energy Science model")
-    st.write(
-        "Run the existing district-level pipeline for HT-ATES, a modular community "
-        "battery and aggregated home batteries. Positive net load means import; "
-        "negative net load means export."
-    )
+    render_landing_header()
 
-    st.header("1. Input")
-    col_code, col_options = st.columns([1.35, 1.0])
-    with col_code:
-        area_options = area_selection_options()
-        default_code = "BU19631000"
-        default_matches = area_options.index[area_options["code"] == default_code].tolist()
-        selected_area_label = st.selectbox(
-            "Search buurt or wijk",
-            options=area_options["label"].tolist(),
-            index=default_matches[0] if default_matches else 0,
-            help=(
-                "Start typing a place name or CBS code. For example, typing "
-                "'Strij' shows Strijen buurten and Wijk Strijen."
-            ),
+    with section_container():
+        st.header("1. Input")
+        col_code, col_options = st.columns([1.35, 1.0])
+        with col_code:
+            area_options = area_selection_options()
+            default_code = "BU19631000"
+            default_matches = area_options.index[area_options["code"] == default_code].tolist()
+            selected_area_label = st.selectbox(
+                "Search buurt or wijk",
+                options=area_options["label"].tolist(),
+                index=default_matches[0] if default_matches else 0,
+                help=(
+                    "Start typing a place name or CBS code. For example, typing "
+                    "'Strij' shows Strijen buurten and Wijk Strijen."
+                ),
+            )
+            raw_code = str(area_options.loc[area_options["label"] == selected_area_label, "code"].iloc[0])
+        with col_options:
+            pv_profile_options = [pv_profile_option_label(None)] + [
+                pv_profile_option_label(year) for year in range(2005, 2021)
+            ]
+            selected_pv_profile_label = st.selectbox(
+                "PVGIS weather profile",
+                options=pv_profile_options,
+                index=0,
+                help=(
+                    "Use the 2005-2020 PVGIS average, or select one historical "
+                    "weather year for sunny/dull-year exploration. KNMI monthly "
+                    "and seasonal climate overviews can help interpret whether a "
+                    "selected year was relatively sunny or closer to average: "
+                    "https://www.knmi.nl/nederland-nu/klimatologie/maand-en-seizoensoverzichten"
+                ),
+            )
+            selected_pv_profile_year = pv_profile_year_from_label(selected_pv_profile_label)
+            with st.expander("PVGIS year guidance", expanded=False):
+                st.markdown(
+                    """
+                    Use the average profile for the standard base case. For sensitivity
+                    checks, single-year profiles can represent different solar-weather
+                    conditions.
+                    """
+                )
+                sun_years = pd.DataFrame(
+                    [
+                        {"Year": 2020, "Sun hours": 2026, "Model label": "Very sunny"},
+                        {"Year": 2019, "Sun hours": 1964, "Model label": "Very sunny"},
+                        {"Year": 2018, "Sun hours": 2090, "Model label": "Very sunny"},
+                        {"Year": 2017, "Sun hours": 1763, "Model label": "Average"},
+                        {"Year": 2016, "Sun hours": 1881, "Model label": "Sunny"},
+                        {"Year": 2015, "Sun hours": 1894, "Model label": "Sunny"},
+                        {"Year": 2014, "Sun hours": 1844, "Model label": "Sunny"},
+                        {"Year": 2013, "Sun hours": 1710, "Model label": "Low sun"},
+                        {"Year": 2012, "Sun hours": 1730, "Model label": "Low sun"},
+                        {"Year": 2011, "Sun hours": 1836, "Model label": "Sunny"},
+                        {"Year": 2010, "Sun hours": 1772, "Model label": "Average"},
+                        {"Year": 2009, "Sun hours": 1888, "Model label": "Sunny"},
+                        {"Year": 2008, "Sun hours": 1794, "Model label": "Average"},
+                        {"Year": 2007, "Sun hours": 1728, "Model label": "Low sun"},
+                        {"Year": 2006, "Sun hours": 1782, "Model label": "Average"},
+                        {"Year": 2005, "Sun hours": 1820, "Model label": "Average"},
+                    ]
+                )
+                st.dataframe(
+                    sun_years.style.format({"Sun hours": "{:,.0f}"}),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.caption(
+                    "Sun-hour labels are indicative categories for selecting PVGIS single-year profiles. "
+                    "Source: KNMI monthly and seasonal climate overviews: "
+                    "https://www.knmi.nl/nederland-nu/klimatologie/maand-en-seizoensoverzichten"
+                )
+            with_plots = st.checkbox(
+                "Generate figures",
+                value=True,
+                help="Turn this off for faster testing. Existing figures remain available below.",
+            )
+
+        area_code, area_type, error = validate_area_code(raw_code)
+        if error:
+            st.error(error)
+        elif area_type:
+            st.info(f"Selected area type: {area_type}")
+
+        selected_mode = "base"
+        selected_output_dir = (
+            cached_scenario_output_dir(area_code, selected_mode, selected_pv_profile_year)
+            if area_code
+            else OUTPUT_DIR
         )
-        raw_code = str(area_options.loc[area_options["label"] == selected_area_label, "code"].iloc[0])
-    with col_options:
-        pv_profile_options = [pv_profile_option_label(None)] + [
-            pv_profile_option_label(year) for year in range(2005, 2021)
-        ]
-        selected_pv_profile_label = st.selectbox(
-            "PVGIS weather profile",
-            options=pv_profile_options,
-            index=0,
-            help=(
-                "Use the 2005-2020 PVGIS average, or select one historical "
-                "weather year for sunny/dull-year exploration. KNMI monthly "
-                "and seasonal climate overviews can help interpret whether a "
-                "selected year was relatively sunny or closer to average: "
-                "https://www.knmi.nl/nederland-nu/klimatologie/maand-en-seizoensoverzichten"
-            ),
+        selected_results_dir = selected_output_dir / "results" if area_code else DEFAULT_RESULTS_DIR
+        selected_figures_dir = selected_output_dir / "figures" if area_code else DEFAULT_FIGURES_DIR
+        legacy_summary = read_json_if_exists(DEFAULT_RESULTS_DIR / "run_summary.json")
+        legacy_matches_area = (
+            area_code is not None
+            and selected_pv_profile_year is None
+            and not (selected_results_dir / "technology_results.csv").exists()
+            and str(legacy_summary.get("area_code", "")).upper() == area_code
         )
-        selected_pv_profile_year = pv_profile_year_from_label(selected_pv_profile_label)
-        with st.expander("PVGIS year guidance", expanded=False):
-            st.markdown(
-                """
-                Use the average profile for the standard base case. For sensitivity
-                checks, single-year profiles can represent different solar-weather
-                conditions.
-                """
-            )
-            sun_years = pd.DataFrame(
-                [
-                    {"Year": 2020, "Sun hours": 2026, "Model label": "Very sunny"},
-                    {"Year": 2019, "Sun hours": 1964, "Model label": "Very sunny"},
-                    {"Year": 2018, "Sun hours": 2090, "Model label": "Very sunny"},
-                    {"Year": 2017, "Sun hours": 1763, "Model label": "Average"},
-                    {"Year": 2016, "Sun hours": 1881, "Model label": "Sunny"},
-                    {"Year": 2015, "Sun hours": 1894, "Model label": "Sunny"},
-                    {"Year": 2014, "Sun hours": 1844, "Model label": "Sunny"},
-                    {"Year": 2013, "Sun hours": 1710, "Model label": "Low sun"},
-                    {"Year": 2012, "Sun hours": 1730, "Model label": "Low sun"},
-                    {"Year": 2011, "Sun hours": 1836, "Model label": "Sunny"},
-                    {"Year": 2010, "Sun hours": 1772, "Model label": "Average"},
-                    {"Year": 2009, "Sun hours": 1888, "Model label": "Sunny"},
-                    {"Year": 2008, "Sun hours": 1794, "Model label": "Average"},
-                    {"Year": 2007, "Sun hours": 1728, "Model label": "Low sun"},
-                    {"Year": 2006, "Sun hours": 1782, "Model label": "Average"},
-                    {"Year": 2005, "Sun hours": 1820, "Model label": "Average"},
-                ]
-            )
-            st.dataframe(
-                sun_years.style.format({"Sun hours": "{:,.0f}"}),
-                use_container_width=True,
-                hide_index=True,
-            )
-            st.caption(
-                "Sun-hour labels are indicative categories for selecting PVGIS single-year profiles. "
-                "Source: KNMI monthly and seasonal climate overviews: "
-                "https://www.knmi.nl/nederland-nu/klimatologie/maand-en-seizoensoverzichten"
-            )
-        with_plots = st.checkbox(
-            "Generate figures",
-            value=True,
-            help="Turn this off for faster testing. Existing figures remain available below.",
+        if legacy_matches_area:
+            selected_results_dir = DEFAULT_RESULTS_DIR
+            selected_figures_dir = DEFAULT_FIGURES_DIR
+
+        if area_code is not None:
+            if has_cached_results(area_code, selected_mode, selected_pv_profile_year):
+                st.success(
+                    f"Cached outputs found for this area, mode and {selected_pv_profile_label}. "
+                    "The tables and figures below are loaded from disk."
+                )
+            elif legacy_matches_area:
+                st.info(
+                    "Showing matching legacy outputs from outputs/results. "
+                    "Press a refresh button to save this area into the new scenario cache."
+                )
+            elif any(
+                (output_dir / "results" / "technology_results.csv").exists()
+                for output_dir in scenario_output_dirs(area_code, selected_pv_profile_year)
+            ):
+                st.info(
+                    f"Base-case cached outputs exist for this area and {selected_pv_profile_label}. "
+                    "Use the Sensitivity analysis section below to run economic or technical sensitivity separately."
+                )
+            else:
+                st.warning(
+                    "No cached model outputs found for this area yet. "
+                    "Run the model once to create them."
+                )
+
+        run_base_clicked = st.button(
+            "Run / refresh base case",
+            type="primary",
+            disabled=error is not None,
+            help="Runs only the base-case model and saves it to this area's scenario folder.",
         )
-
-    area_code, area_type, error = validate_area_code(raw_code)
-    if error:
-        st.error(error)
-    elif area_type:
-        st.info(f"Selected area type: {area_type}")
-
-    selected_mode = "base"
-    selected_output_dir = (
-        cached_scenario_output_dir(area_code, selected_mode, selected_pv_profile_year)
-        if area_code
-        else OUTPUT_DIR
-    )
-    selected_results_dir = selected_output_dir / "results" if area_code else DEFAULT_RESULTS_DIR
-    selected_figures_dir = selected_output_dir / "figures" if area_code else DEFAULT_FIGURES_DIR
-    legacy_summary = read_json_if_exists(DEFAULT_RESULTS_DIR / "run_summary.json")
-    legacy_matches_area = (
-        area_code is not None
-        and selected_pv_profile_year is None
-        and not (selected_results_dir / "technology_results.csv").exists()
-        and str(legacy_summary.get("area_code", "")).upper() == area_code
-    )
-    if legacy_matches_area:
-        selected_results_dir = DEFAULT_RESULTS_DIR
-        selected_figures_dir = DEFAULT_FIGURES_DIR
-
-    if area_code is not None:
-        if has_cached_results(area_code, selected_mode, selected_pv_profile_year):
-            st.success(
-                f"Cached outputs found for this area, mode and {selected_pv_profile_label}. "
-                "The tables and figures below are loaded from disk."
-            )
-        elif legacy_matches_area:
-            st.info(
-                "Showing matching legacy outputs from outputs/results. "
-                "Press a refresh button to save this area into the new scenario cache."
-            )
-        elif any(
-            (output_dir / "results" / "technology_results.csv").exists()
-            for output_dir in scenario_output_dirs(area_code, selected_pv_profile_year)
-        ):
-            st.info(
-                f"Base-case cached outputs exist for this area and {selected_pv_profile_label}. "
-                "Use the Sensitivity analysis section below to run economic or technical sensitivity separately."
-            )
-        else:
-            st.warning(
-                "No cached model outputs found for this area yet. "
-                "Run the model once to create them."
-            )
-
-    run_base_clicked = st.button(
-        "Run / refresh base case",
-        type="primary",
-        disabled=error is not None,
-        help="Runs only the base-case model and saves it to this area's scenario folder.",
-    )
 
     run_clicked = run_base_clicked
     run_mode_selected = "base"
 
     if run_clicked and area_code is not None:
-        st.header("2. Run status")
+        st.header("Run status")
         mode = run_mode_selected
         mode_name = "full analysis" if mode == "all" else "base case"
         status = st.status("Running pipeline...", expanded=True)
+        progress_bar = st.progress(0)
+        progress_text = st.empty()
+
+        def update_base_progress(completed: int, total: int, message: str) -> None:
+            if total <= 0:
+                fraction = 0.0
+            else:
+                fraction = max(0.0, min(1.0, float(completed) / float(total)))
+            progress_bar.progress(fraction)
+            progress_text.caption(f"{fraction * 100:,.0f}% - {message}")
+
+        update_base_progress(0, 1, f"Starting {mode_name}")
         try:
             with st.spinner("This may take several minutes. Cached results will load quickly next time."):
                 summary, log = run_pipeline_from_app(
@@ -3260,6 +3766,7 @@ def main() -> None:
                     mode,
                     with_plots,
                     selected_pv_profile_year,
+                    progress_callback=update_base_progress,
                 )
             st.session_state["last_area_code"] = area_code
             st.session_state["last_area_type"] = area_type
@@ -3271,12 +3778,15 @@ def main() -> None:
             selected_results_dir = selected_output_dir / "results"
             selected_figures_dir = selected_output_dir / "figures"
             status.update(label="Model run completed", state="complete", expanded=False)
+            progress_bar.progress(1.0)
+            progress_text.caption(f"100% - Finished {mode_name}")
             st.success(
                 f"Finished {mode_name} for {area_code} using {selected_pv_profile_label}. "
                 f"Outputs saved to {scenario_output_dir(area_code, selected_pv_profile_year)}."
             )
         except Exception as exc:
             status.update(label="Model run failed", state="error", expanded=True)
+            progress_text.caption(f"Stopped while running {mode_name}.")
             st.error(str(exc))
             st.info(
                 "If this area has no usable HT-ATES capacity, the pipeline should report "
@@ -3311,70 +3821,83 @@ def main() -> None:
     baseline_profile_df = read_csv_if_exists(current_results_dir / "baseline_exceedance_profile.csv")
     technology_df = read_csv_if_exists(current_results_dir / "technology_results.csv")
 
-    st.header("3. Base results")
     if run_summary or baseline_df is not None or technology_df is not None:
-        district = run_summary.get("district", {}) if isinstance(run_summary, dict) else {}
-        displayed_code = run_summary.get("area_code", current_area_code)
-        displayed_name = district.get("district_name", "selected area") if isinstance(district, dict) else "selected area"
-        dwelling_count = get_dwelling_count(run_summary, technology_df)
-        household_count = get_household_count(run_summary, technology_df)
-
-        show_area_overview_card(
-            str(displayed_code or ""),
-            infer_area_type(displayed_code),
-            displayed_name,
-            dwelling_count,
-            household_count,
-            current_figures_dir,
+        render_run_summary_card(
+            run_summary,
+            baseline_df,
+            technology_df,
+            str(current_area_code or "").upper(),
+            selected_pv_profile_label,
         )
 
-        if baseline_df is not None and not baseline_df.empty:
-            render_baseline_exceedance_summary(
-                baseline_df.iloc[0],
-                baseline_profile_df,
-                str(displayed_code or current_area_code).upper(),
+    with section_container():
+        st.header("2. Base results")
+        if run_summary or baseline_df is not None or technology_df is not None:
+            district = run_summary.get("district", {}) if isinstance(run_summary, dict) else {}
+            displayed_code = run_summary.get("area_code", current_area_code)
+            displayed_name = district.get("district_name", "selected area") if isinstance(district, dict) else "selected area"
+            dwelling_count = get_dwelling_count(run_summary, technology_df)
+            household_count = get_household_count(run_summary, technology_df)
+
+            show_area_overview_card(
+                str(displayed_code or ""),
+                infer_area_type(displayed_code),
+                displayed_name,
+                dwelling_count,
+                household_count,
+                current_figures_dir,
             )
+
+            if baseline_df is not None and not baseline_df.empty:
+                render_baseline_exceedance_summary(
+                    baseline_df.iloc[0],
+                    baseline_profile_df,
+                    str(displayed_code or current_area_code).upper(),
+                )
+            else:
+                st.warning("Baseline exceedance output not found.")
+
+            if technology_df is not None and not technology_df.empty:
+                infeasible = technology_df[
+                    (technology_df["technology"].astype(str).str.contains("HT-ATES", case=False, na=False))
+                    & (technology_df["total_exceedance_relief_mwh_per_year"].fillna(0) <= 0)
+                ]
+                htates_cost = read_csv_if_exists(current_results_dir / "htates_cost_summary.csv")
+                if htates_cost is not None and "htates_feasible" in htates_cost.columns:
+                    if not parse_bool(htates_cost["htates_feasible"].iloc[0]):
+                        reason = htates_cost.get("htates_infeasible_reason", pd.Series([""])).iloc[0]
+                        st.warning(
+                            "HT-ATES is not available for this area based on the ThermoGIS "
+                            f"selection used by the model. {reason} HT-ATES-specific cost and "
+                            "COP sensitivity calculations will be skipped."
+                        )
+                        render_htates_thermogis_context_expander()
+                elif not infeasible.empty:
+                    st.warning("HT-ATES did not provide grid exceedance relief in this run.")
         else:
-            st.warning("Baseline exceedance output not found.")
+            st.info("Run the model to create and display results.")
 
-        if technology_df is not None and not technology_df.empty:
-            st.subheader("Technology comparison and LCER ranking")
-            tidy = tidy_technology_results(technology_df)
-            show_dataframe(tidy)
+    with section_container():
+        st.header("3. Model figures")
+        show_figures(str(current_area_code or "").upper(), current_figures_dir, current_results_dir)
 
-            infeasible = technology_df[
-                (technology_df["technology"].astype(str).str.contains("HT-ATES", case=False, na=False))
-                & (technology_df["total_exceedance_relief_mwh_per_year"].fillna(0) <= 0)
-            ]
-            htates_cost = read_csv_if_exists(current_results_dir / "htates_cost_summary.csv")
-            if htates_cost is not None and "htates_feasible" in htates_cost.columns:
-                if not bool(htates_cost["htates_feasible"].iloc[0]):
-                    reason = htates_cost.get("htates_infeasible_reason", pd.Series([""])).iloc[0]
-                    st.warning(f"HT-ATES not possible in this area. {reason}")
-            elif not infeasible.empty:
-                st.warning("HT-ATES did not provide grid exceedance relief in this run.")
-        else:
-            st.warning("Technology comparison output not found.")
-    else:
-        st.info("Run the model to create and display results.")
+    with section_container():
+        render_cost_analysis(current_results_dir, technology_df)
 
-    st.header("4. Model figures")
-    show_figures(str(current_area_code or "").upper(), current_figures_dir, current_results_dir)
+    with section_container():
+        render_sensitivity_analysis(
+            str(current_area_code or "").upper(),
+            area_type,
+            current_results_dir,
+            current_figures_dir,
+            selected_pv_profile_year,
+            selected_pv_profile_label,
+            disabled=error is not None,
+        )
 
-    render_cost_analysis(current_results_dir, technology_df)
-
-    render_sensitivity_analysis(
-        str(current_area_code or "").upper(),
-        area_type,
-        current_results_dir,
-        current_figures_dir,
-        selected_pv_profile_year,
-        selected_pv_profile_label,
-        disabled=error is not None,
-    )
-
-    st.header("7. Downloads")
-    show_downloads(current_results_dir)
+    with section_container():
+        st.header("6. Downloads")
+        show_downloads(current_results_dir)
 
     if "last_log" in st.session_state:
         with st.expander("Run log"):

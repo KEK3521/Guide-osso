@@ -1039,8 +1039,14 @@ def run_base_case(
     no_plots: bool = False,
     area_code: str | None = SELECTED_AREA_CODE,
     pv_profile_year: int | None = PV_PROFILE_YEAR,
+    progress_callback: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """Run the base-case grid exceedance relief pipeline from processed inputs."""
+    def report_base_progress(done: int, message: str) -> None:
+        if progress_callback is not None:
+            progress_callback(done, 13, message)
+
+    report_base_progress(0, "Preparing base-case run")
     selected_area_code = _normalize_area_code(area_code)
     config = PipelineConfig(
         output_dir=Path(output_dir),
@@ -1050,13 +1056,16 @@ def run_base_case(
     _ensure_dirs(config)
 
     print("1/6 Building hourly district demand and PV profile")
+    report_base_progress(1, "Building hourly demand and PV profile")
     hourly_profile = _build_hourly_profile_for_area(
         selected_area_code,
         pv_profile_year=pv_profile_year,
     )
     metadata = _district_metadata(hourly_profile)
+    report_base_progress(2, "Hourly profile ready")
 
     print("2/6 Calculating fixed baseline import/export limits and exceedance")
+    report_base_progress(3, "Calculating baseline limits and exceedance")
     baseline_profile, baseline_summary = prepare_baseline_profile(
         hourly_profile,
         percentile=EXCEEDANCE_REFERENCE_PERCENTILE,
@@ -1065,6 +1074,7 @@ def run_base_case(
     baseline_profile.to_csv(BASELINE_EXCEEDANCE_CSV, index=False)
     _save_csv(baseline_profile, config.results_dir / "baseline_exceedance_profile.csv")
     _save_csv(baseline_summary, config.results_dir / "baseline_exceedance.csv")
+    report_base_progress(4, "Baseline exceedance saved")
 
     if not config.no_plots:
         _run_plots_safely(
@@ -1076,6 +1086,7 @@ def run_base_case(
         )
 
     print("3/6 Running aggregated home battery sizing and dispatch")
+    report_base_progress(5, "Running aggregated home battery sizing and dispatch")
     _require_scipy_optimizer()
     home_result = run_battery_sizing_for_scenario(
         baseline_profile,
@@ -1092,6 +1103,7 @@ def run_base_case(
     )
     _save_csv(home_dispatch, config.results_dir / home_dispatch_path.name)
     _save_csv(home_summary, config.results_dir / "home_battery_sizing_summary.csv")
+    report_base_progress(6, "Aggregated home battery results ready")
 
     if not config.no_plots:
         _run_plots_safely(
@@ -1105,6 +1117,7 @@ def run_base_case(
         )
 
     print("4/6 Running modular community battery sizing and dispatch")
+    report_base_progress(7, "Running modular community battery sizing and dispatch")
     community_result = run_modular_community_battery_sizing(
         baseline_profile,
         COMMUNITY_BATTERY_PARAMETERS_CSV,
@@ -1131,6 +1144,7 @@ def run_base_case(
         community_summary,
         config.results_dir / "community_battery_modular_results.csv",
     )
+    report_base_progress(8, "Community battery results ready")
 
     if not config.no_plots:
         _run_plots_safely(
@@ -1144,6 +1158,7 @@ def run_base_case(
         )
 
     print("5/6 Calculating technology costs and KPI results")
+    report_base_progress(9, "Calculating costs and KPIs")
     battery_sizing_summary = build_battery_sizing_summary_table(
         [home_result, community_result]
     )
@@ -1213,6 +1228,7 @@ def run_base_case(
     htates_sizing, htates_dispatch_summary, htates_cost_df = (
         _run_htates_for_area(selected_area_code, metadata, baseline_profile, config)
     )
+    report_base_progress(10, "HT-ATES sizing, dispatch and costs ready")
     if not config.no_plots:
         htates_dispatch = pd.read_csv(config.results_dir / "htates_dispatch_profile.csv")
         _run_plots_safely(
@@ -1278,8 +1294,10 @@ def run_base_case(
     technology_results = technology_results.sort_values("rank_by_lcer")
     _save_csv(technology_results, config.results_dir / "technology_results.csv")
     _save_csv(technology_results, config.results_dir / "base_case_summary.csv")
+    report_base_progress(11, "Technology comparison tables saved")
 
     print("6/6 Writing run summary")
+    report_base_progress(12, "Writing run summary")
     run_summary = {
         "mode": "base",
         "district": metadata,
@@ -1298,6 +1316,7 @@ def run_base_case(
 
     _print_base_summary(technology_results)
     print(f"Saved base-case outputs to: {config.results_dir}")
+    report_base_progress(13, "Base-case outputs saved")
     return run_summary
 
 
@@ -1567,6 +1586,37 @@ def _load_base_case_outputs(config: PipelineConfig) -> dict[str, pd.DataFrame]:
     }
 
 
+def _htates_availability_from_outputs(config: PipelineConfig) -> tuple[bool, str]:
+    """Read base-case HT-ATES feasibility from saved outputs."""
+    path = config.results_dir / "htates_cost_summary.csv"
+    if not path.exists():
+        return True, ""
+    try:
+        htates_cost = pd.read_csv(path)
+    except Exception:
+        return True, ""
+    if htates_cost.empty or "htates_feasible" not in htates_cost.columns:
+        return True, ""
+    feasible = _as_bool(htates_cost["htates_feasible"].iloc[0], default=True)
+    reason = ""
+    if not feasible and "htates_infeasible_reason" in htates_cost.columns:
+        reason = str(htates_cost["htates_infeasible_reason"].iloc[0])
+    return feasible, reason
+
+
+def _as_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if pd.isna(value):
+        return default
+    text = str(value).strip().casefold()
+    if text in {"true", "1", "yes", "y"}:
+        return True
+    if text in {"false", "0", "no", "n"}:
+        return False
+    return default
+
+
 def _lcer_record_from_cost(
     technology: str,
     cost: dict[str, Any],
@@ -1678,6 +1728,7 @@ def run_economic_sensitivity(
             no_plots=True,
             area_code=selected_area_code,
             pv_profile_year=pv_profile_year,
+            progress_callback=progress_callback,
         )
 
     base = _load_base_case_outputs(config)
@@ -1689,6 +1740,10 @@ def run_economic_sensitivity(
     ht = base["htates_cost"].iloc[0]
     hb = base["home_cost"].iloc[0]
     cb = base["community_cost"].iloc[0]
+    htates_feasible = _as_bool(ht.get("htates_feasible", True), default=True) and float(
+        ht.get("installed_capacity_MW", 0.0)
+    ) > 0.0
+    htates_reason = str(ht.get("htates_infeasible_reason", ""))
     n_dwellings = float(
         tech["n_dwellings"].dropna().iloc[0]
         if "n_dwellings" in tech.columns and tech["n_dwellings"].notna().any()
@@ -1696,7 +1751,7 @@ def run_economic_sensitivity(
     )
 
     records: list[dict[str, Any]] = []
-    progress_total = 57
+    progress_total = 57 if htates_feasible else 36
     progress_count = 0
 
     def report_progress(message: str) -> None:
@@ -1722,8 +1777,13 @@ def run_economic_sensitivity(
         report_progress(f"{technology}: {parameter} = {value}")
 
     report_progress("Preparing economic sensitivity inputs")
+    if not htates_feasible:
+        print(
+            "Skipping HT-ATES economic sensitivity because HT-ATES is infeasible "
+            f"for this area. {htates_reason}"
+        )
 
-    if float(ht.get("installed_capacity_MW", 0.0)) > 0 and float(ht.get("well_depth_m", 0.0)) > 0:
+    if htates_feasible and float(ht.get("well_depth_m", 0.0)) > 0:
         ht_base_depth = float(ht["well_depth_m"])
         for value in [max(ht_base_depth - 100.0, 1.0), ht_base_depth, ht_base_depth + 100.0]:
             add_cost(
@@ -1761,7 +1821,8 @@ def run_economic_sensitivity(
             )
 
     for value in [0.70, 1.00, 1.30]:
-        add_cost("HT-ATES", _scale_cost_summary(ht, capex_multiplier=value), "total_capex_multiplier", value)
+        if htates_feasible:
+            add_cost("HT-ATES", _scale_cost_summary(ht, capex_multiplier=value), "total_capex_multiplier", value)
         add_cost(
             "Community battery",
             calculate_modular_community_battery_costs(
@@ -1791,17 +1852,22 @@ def run_economic_sensitivity(
         )
 
     for value in [0.07, 0.10, 0.13]:
-        for technology, row in [("HT-ATES", ht), ("Aggregated home batteries", hb), ("Community battery", cb)]:
+        technology_rows = [("Aggregated home batteries", hb), ("Community battery", cb)]
+        if htates_feasible:
+            technology_rows.insert(0, ("HT-ATES", ht))
+        for technology, row in technology_rows:
             add_cost(technology, _scale_cost_summary(row, wacc=value), "wacc", value)
 
     for value in [20, 30, 40]:
-        add_cost("HT-ATES", _scale_cost_summary(ht, lifetime_years=value), "lifetime_years", value)
+        if htates_feasible:
+            add_cost("HT-ATES", _scale_cost_summary(ht, lifetime_years=value), "lifetime_years", value)
     for value in [10, 15, 20]:
         add_cost("Aggregated home batteries", _scale_cost_summary(hb, lifetime_years=value), "lifetime_years", value)
         add_cost("Community battery", _scale_cost_summary(cb, lifetime_years=value), "lifetime_years", value)
 
     for value in [0.70, 1.00, 1.30]:
-        add_cost("HT-ATES", _scale_cost_summary(ht, fixed_opex_multiplier=value), "fixed_opex_multiplier", value)
+        if htates_feasible:
+            add_cost("HT-ATES", _scale_cost_summary(ht, fixed_opex_multiplier=value), "fixed_opex_multiplier", value)
     for value in [20.0, 40.0, 80.0]:
         add_cost(
             "Aggregated home batteries",
@@ -1856,23 +1922,25 @@ def run_economic_sensitivity(
         )
 
     for value in [40.0, 80.0, 160.0]:
-        add_cost("HT-ATES", _scale_cost_summary(ht, electricity_price=value), "electricity_price_eur_per_mwh", value)
+        if htates_feasible:
+            add_cost("HT-ATES", _scale_cost_summary(ht, electricity_price=value), "electricity_price_eur_per_mwh", value)
         add_cost("Aggregated home batteries", _scale_cost_summary(hb, electricity_price=value), "electricity_price_eur_per_mwh", value)
         add_cost("Community battery", _scale_cost_summary(cb, electricity_price=value), "electricity_price_eur_per_mwh", value)
 
-    for value in [30.0, 35.0, 40.0]:
-        moved = float(ht.get("annual_thermal_energy_moved_MWh", 0.0))
-        pump_MWh = moved / value if value > 0 else 0.0
-        add_cost(
-            "HT-ATES",
-            _scale_cost_summary(
-                ht,
-                electricity_price=float(ht.get("electricity_price_eur_per_MWh", ELECTRICITY_PRICE_EUR_PER_MWH)),
-                annual_electricity_MWh=pump_MWh,
-            ),
-            "thermal_to_pump_electricity_ratio",
-            value,
-        )
+    if htates_feasible:
+        for value in [30.0, 35.0, 40.0]:
+            moved = float(ht.get("annual_thermal_energy_moved_MWh", 0.0))
+            pump_MWh = moved / value if value > 0 else 0.0
+            add_cost(
+                "HT-ATES",
+                _scale_cost_summary(
+                    ht,
+                    electricity_price=float(ht.get("electricity_price_eur_per_MWh", ELECTRICITY_PRICE_EUR_PER_MWH)),
+                    annual_electricity_MWh=pump_MWh,
+                ),
+                "thermal_to_pump_electricity_ratio",
+                value,
+            )
 
     results = _rank_sensitivity_rows(pd.DataFrame(records))
     if progress_callback is not None:
@@ -1906,6 +1974,7 @@ def _run_technical_rows_for_scenario(
     cop_ref: float = HTATES_COP_REF,
     cop_ch: float = HTATES_COP_CH,
     dispatch_result_cache: dict[tuple[Any, ...], pd.DataFrame] | None = None,
+    progress_step_callback: Callable[[str], None] | None = None,
 ) -> list[dict[str, Any]]:
     baseline_profile, _ = _prepare_exceedance_profile(
         profile,
@@ -1914,40 +1983,43 @@ def _run_technical_rows_for_scenario(
     )
     rows: list[dict[str, Any]] = []
     if "home" in technologies:
-        rows.append(
-            _evaluate_home_battery_for_profile(
-                profile,
-                baseline_profile,
-                metadata,
-                percentile,
-                available_fraction=home_available_fraction,
-                fixed_limits=fixed_limits,
-                dispatch_result_cache=dispatch_result_cache,
-            )
+        row = _evaluate_home_battery_for_profile(
+            profile,
+            baseline_profile,
+            metadata,
+            percentile,
+            available_fraction=home_available_fraction,
+            fixed_limits=fixed_limits,
+            dispatch_result_cache=dispatch_result_cache,
         )
+        rows.append(row)
+        if progress_step_callback is not None:
+            progress_step_callback(str(row.get("technology", "Aggregated home batteries")))
     if "community" in technologies:
-        rows.append(
-            _evaluate_community_battery_for_profile(
-                profile,
-                baseline_profile,
-                metadata,
-                percentile,
-                max_modules_per_base_unit=community_max_modules,
-                fixed_limits=fixed_limits,
-                dispatch_result_cache=dispatch_result_cache,
-            )
+        row = _evaluate_community_battery_for_profile(
+            profile,
+            baseline_profile,
+            metadata,
+            percentile,
+            max_modules_per_base_unit=community_max_modules,
+            fixed_limits=fixed_limits,
+            dispatch_result_cache=dispatch_result_cache,
         )
+        rows.append(row)
+        if progress_step_callback is not None:
+            progress_step_callback(str(row.get("technology", "Community battery")))
     if "htates" in technologies:
-        rows.append(
-            _evaluate_htates_for_profile(
-                area_code,
-                baseline_profile,
-                metadata,
-                config,
-                cop_ref=cop_ref,
-                cop_ch=cop_ch,
-            )
+        row = _evaluate_htates_for_profile(
+            area_code,
+            baseline_profile,
+            metadata,
+            config,
+            cop_ref=cop_ref,
+            cop_ch=cop_ch,
         )
+        rows.append(row)
+        if progress_step_callback is not None:
+            progress_step_callback(str(row.get("technology", "HT-ATES")))
     return rows
 
 
@@ -1962,10 +2034,7 @@ def run_technical_sensitivity(
     """Run technical sensitivity for the selected buurt using current model logic."""
     scenario_group = str(scenario_group).lower()
     output_stem = _technical_sensitivity_output_stem(scenario_group)
-    progress_total = (
-        (6 if scenario_group in {"all", "general"} else 0)
-        + (12 if scenario_group in {"all", "technology-specific"} else 0)
-    )
+    progress_total = 1
     progress_count = 0
 
     def report_progress(message: str) -> None:
@@ -1976,6 +2045,14 @@ def run_technical_sensitivity(
         nonlocal progress_count
         progress_count += 1
         report_progress(message)
+
+    def advance_for_rows(rows: list[dict[str, Any]], label: str) -> None:
+        for row in rows:
+            technology = str(row.get("technology", "technology"))
+            advance_progress(f"Completed {technology} for {label}")
+
+    def make_step_callback(label: str) -> Callable[[str], None]:
+        return lambda technology: advance_progress(f"Completed {technology} for {label}")
 
     selected_area_code = _normalize_area_code(area_code)
     config = PipelineConfig(output_dir=Path(output_dir), no_plots=True, area_code=selected_area_code)
@@ -1989,6 +2066,7 @@ def run_technical_sensitivity(
             no_plots=True,
             area_code=selected_area_code,
             pv_profile_year=pv_profile_year,
+            progress_callback=progress_callback,
         )
 
     base_profile = _load_saved_baseline_profile(config, pv_profile_year)
@@ -2006,9 +2084,23 @@ def run_technical_sensitivity(
         float(base_baseline["import_limit_MW"].iloc[0]),
         float(base_baseline["export_limit_MW"].iloc[0]),
     )
+    htates_feasible, htates_reason = _htates_availability_from_outputs(config)
+    if not htates_feasible:
+        print(
+            "Skipping HT-ATES technical sensitivity because HT-ATES is infeasible "
+            f"for this area. {htates_reason}"
+        )
+        report_progress("HT-ATES unavailable; skipping HT-ATES sensitivity scenarios")
+    general_technology_count = 3 if htates_feasible else 2
+    progress_total = (
+        (6 * general_technology_count if scenario_group in {"all", "general"} else 0)
+        + ((12 if htates_feasible else 6) if scenario_group in {"all", "technology-specific"} else 0)
+    )
 
     records: list[dict[str, Any]] = []
-    all_techs = ["htates", "community", "home"]
+    all_techs = ["community", "home"]
+    if htates_feasible:
+        all_techs.insert(0, "htates")
     dispatch_result_cache: dict[tuple[Any, ...], pd.DataFrame] = {}
     report_progress("Preparing base-case technical scenario")
     base_rows = _run_technical_rows_for_scenario(
@@ -2035,6 +2127,7 @@ def run_technical_sensitivity(
             report_progress(f"Running {label}")
             if np.isclose(value, EXCEEDANCE_REFERENCE_PERCENTILE):
                 rows = [dict(row) for row in base_rows]
+                advance_for_rows(rows, label)
             else:
                 rows = _run_technical_rows_for_scenario(
                     selected_area_code,
@@ -2045,6 +2138,7 @@ def run_technical_sensitivity(
                     fixed_limits=None,
                     technologies=all_techs,
                     dispatch_result_cache=dispatch_result_cache,
+                    progress_step_callback=make_step_callback(label),
                 )
             records.extend(
                 _add_sensitivity_context(
@@ -2055,13 +2149,13 @@ def run_technical_sensitivity(
                     selected_area_code,
                 )
             )
-            advance_progress(f"Completed {label}")
 
         for value in [0.90, 1.00, 1.20]:
             label = f"PV multiplier x {value:.2f}"
             report_progress(f"Running {label}")
             if np.isclose(value, 1.0):
                 rows = [dict(row) for row in base_rows]
+                advance_for_rows(rows, label)
             else:
                 profile = base_profile.copy()
                 profile["pv_generation_MW"] = profile["pv_generation_MW"] * value
@@ -2074,6 +2168,7 @@ def run_technical_sensitivity(
                     fixed_limits=base_limits,
                     technologies=all_techs,
                     dispatch_result_cache=dispatch_result_cache,
+                    progress_step_callback=make_step_callback(label),
                 )
             records.extend(
                 _add_sensitivity_context(
@@ -2084,7 +2179,6 @@ def run_technical_sensitivity(
                     selected_area_code,
                 )
             )
-            advance_progress(f"Completed {label}")
 
     if scenario_group in {"all", "technology-specific"}:
         for value in [0.50, 0.65, 0.80]:
@@ -2092,6 +2186,7 @@ def run_technical_sensitivity(
             report_progress(f"Running {label}")
             if np.isclose(value, HOME_BATTERY_AGGREGATOR_AVAILABLE_FRACTION):
                 rows = rows_for_technologies(base_rows, {"aggregated home batteries"})
+                advance_for_rows(rows, label)
             else:
                 rows = _run_technical_rows_for_scenario(
                     selected_area_code,
@@ -2103,6 +2198,7 @@ def run_technical_sensitivity(
                     technologies=["home"],
                     home_available_fraction=value,
                     dispatch_result_cache=dispatch_result_cache,
+                    progress_step_callback=make_step_callback(label),
                 )
             records.extend(
                 _add_sensitivity_context(
@@ -2113,13 +2209,13 @@ def run_technical_sensitivity(
                     selected_area_code,
                 )
             )
-            advance_progress(f"Completed {label}")
 
         for value in [0, 2, 4]:
             label = f"Community-battery Mmax {value}"
             report_progress(f"Running {label}")
             if int(value) == int(COMMUNITY_BATTERY_MAX_MODULES_PER_BASE_UNIT):
                 rows = rows_for_technologies(base_rows, {"community battery"})
+                advance_for_rows(rows, label)
             else:
                 rows = _run_technical_rows_for_scenario(
                     selected_area_code,
@@ -2131,6 +2227,7 @@ def run_technical_sensitivity(
                     technologies=["community"],
                     community_max_modules=value,
                     dispatch_result_cache=dispatch_result_cache,
+                    progress_step_callback=make_step_callback(label),
                 )
             records.extend(
                 _add_sensitivity_context(
@@ -2141,65 +2238,67 @@ def run_technical_sensitivity(
                     selected_area_code,
                 )
             )
-            advance_progress(f"Completed {label}")
 
-        for value in [2.5, 3.0, 3.5]:
-            label = f"HT-ATES COP_ref {value:g}"
-            report_progress(f"Running {label}")
-            if np.isclose(value, HTATES_COP_REF):
-                rows = rows_for_technologies(base_rows, {"ht-ates"})
-            else:
-                rows = _run_technical_rows_for_scenario(
-                    selected_area_code,
-                    metadata,
-                    config,
-                    base_profile,
-                    percentile=EXCEEDANCE_REFERENCE_PERCENTILE,
-                    fixed_limits=base_limits,
-                    technologies=["htates"],
-                    cop_ref=value,
-                    cop_ch=HTATES_COP_CH,
-                    dispatch_result_cache=dispatch_result_cache,
+        if htates_feasible:
+            for value in [2.5, 3.0, 3.5]:
+                label = f"HT-ATES COP_ref {value:g}"
+                report_progress(f"Running {label}")
+                if np.isclose(value, HTATES_COP_REF):
+                    rows = rows_for_technologies(base_rows, {"ht-ates"})
+                    advance_for_rows(rows, label)
+                else:
+                    rows = _run_technical_rows_for_scenario(
+                        selected_area_code,
+                        metadata,
+                        config,
+                        base_profile,
+                        percentile=EXCEEDANCE_REFERENCE_PERCENTILE,
+                        fixed_limits=base_limits,
+                        technologies=["htates"],
+                        cop_ref=value,
+                        cop_ch=HTATES_COP_CH,
+                        dispatch_result_cache=dispatch_result_cache,
+                        progress_step_callback=make_step_callback(label),
+                    )
+                records.extend(
+                    _add_sensitivity_context(
+                        rows,
+                        "technical",
+                        "reference_heat_pump_cop",
+                        value,
+                        selected_area_code,
+                    )
                 )
-            records.extend(
-                _add_sensitivity_context(
-                    rows,
-                    "technical",
-                    "reference_heat_pump_cop",
-                    value,
-                    selected_area_code,
-                )
-            )
-            advance_progress(f"Completed {label}")
 
-        for value in [2.5, 2.75, 3.0]:
-            label = f"HT-ATES COP_ch {value:g}"
-            report_progress(f"Running {label}")
-            if np.isclose(value, HTATES_COP_CH):
-                rows = rows_for_technologies(base_rows, {"ht-ates"})
-            else:
-                rows = _run_technical_rows_for_scenario(
-                    selected_area_code,
-                    metadata,
-                    config,
-                    base_profile,
-                    percentile=EXCEEDANCE_REFERENCE_PERCENTILE,
-                    fixed_limits=base_limits,
-                    technologies=["htates"],
-                    cop_ref=HTATES_COP_REF,
-                    cop_ch=value,
-                    dispatch_result_cache=dispatch_result_cache,
+            for value in [2.5, 2.75, 3.0]:
+                label = f"HT-ATES COP_ch {value:g}"
+                report_progress(f"Running {label}")
+                if np.isclose(value, HTATES_COP_CH):
+                    rows = rows_for_technologies(base_rows, {"ht-ates"})
+                    advance_for_rows(rows, label)
+                else:
+                    rows = _run_technical_rows_for_scenario(
+                        selected_area_code,
+                        metadata,
+                        config,
+                        base_profile,
+                        percentile=EXCEEDANCE_REFERENCE_PERCENTILE,
+                        fixed_limits=base_limits,
+                        technologies=["htates"],
+                        cop_ref=HTATES_COP_REF,
+                        cop_ch=value,
+                        dispatch_result_cache=dispatch_result_cache,
+                        progress_step_callback=make_step_callback(label),
+                    )
+                records.extend(
+                    _add_sensitivity_context(
+                        rows,
+                        "technical",
+                        "charging_heat_pump_cop",
+                        value,
+                        selected_area_code,
+                    )
                 )
-            records.extend(
-                _add_sensitivity_context(
-                    rows,
-                    "technical",
-                    "charging_heat_pump_cop",
-                    value,
-                    selected_area_code,
-                )
-            )
-            advance_progress(f"Completed {label}")
 
     results = _rank_sensitivity_rows(pd.DataFrame(records))
     if progress_callback is not None:
@@ -2246,6 +2345,7 @@ def run_mode(
             no_plots=no_plots,
             area_code=area_code,
             pv_profile_year=pv_profile_year,
+            progress_callback=progress_callback,
         )
     if mode == "economic-sensitivity":
         summary = run_base_case(
@@ -2253,6 +2353,7 @@ def run_mode(
             no_plots=True,
             area_code=area_code,
             pv_profile_year=pv_profile_year,
+            progress_callback=progress_callback,
         )
         paths = run_economic_sensitivity(
             output_dir=output_dir,
@@ -2284,6 +2385,7 @@ def run_mode(
                 no_plots=True,
                 area_code=area_code,
                 pv_profile_year=pv_profile_year,
+                progress_callback=progress_callback,
             )
         paths = run_technical_sensitivity(
             output_dir=output_dir,
@@ -2302,6 +2404,7 @@ def run_mode(
             no_plots=no_plots,
             area_code=area_code,
             pv_profile_year=pv_profile_year,
+            progress_callback=progress_callback,
         )
         def economic_progress(done: int, total: int, message: str) -> None:
             if progress_callback is None:
