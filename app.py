@@ -2541,7 +2541,7 @@ def annualized_cost_breakdown(results_dir: Path) -> pd.DataFrame:
     df = pd.DataFrame(records)
     if df.empty:
         return df
-    order = ["HT-ATES", "Aggregated home batteries", "Community battery"]
+    order = ["HT-ATES", "Community battery", "Aggregated home batteries"]
     df["Technology"] = pd.Categorical(df["Technology"], categories=order, ordered=True)
     return df.sort_values("Technology").reset_index(drop=True)
 
@@ -2573,7 +2573,7 @@ def make_annualized_cost_chart(cost_df: pd.DataFrame):
                 textposition="inside",
                 hovertemplate=(
                     "<b>%{x}</b><br>"
-                    f"{component}: %{{y:,.1f}} kEUR/year"
+                    f"{component}: %{{y:,.1f}} k€/year"
                     "<extra></extra>"
                 ),
             )
@@ -2585,7 +2585,7 @@ def make_annualized_cost_chart(cost_df: pd.DataFrame):
             x=plot_df["Technology"],
             y=totals * 1.025,
             mode="text",
-            text=[f"{value:,.1f} kEUR/y" for value in totals],
+            text=[f"{value:,.1f} k€/y" for value in totals],
             textposition="top center",
             showlegend=False,
             hoverinfo="skip",
@@ -2596,7 +2596,7 @@ def make_annualized_cost_chart(cost_df: pd.DataFrame):
         barmode="stack",
         height=430,
         margin={"l": 10, "r": 10, "t": 65, "b": 20},
-        yaxis_title="Annualized cost [kEUR/year]",
+        yaxis_title="Annualized cost [k€/year]",
         xaxis_title="",
         legend={"orientation": "h", "y": 1.08, "x": 0.5, "xanchor": "center"},
     )

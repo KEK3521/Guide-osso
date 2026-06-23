@@ -34,6 +34,8 @@ outputs/results/*
 !outputs/results/.gitkeep
 outputs/scenarios/*
 !outputs/scenarios/.gitkeep
+outputs/map_cache/
+tmp/
 
 # VS Code workspace settings (machine-specific)
 .vscode/
